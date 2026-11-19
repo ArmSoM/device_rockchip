@@ -71,5 +71,16 @@ config RK_DEBIAN_LINUX_HEADERS
 	bool "install linux-headers"
 	default y
 
+config RK_DEBIAN_CAMERA
+	string "ArmSoM camera packages (auto, 1, 0)"
+	depends on RK_DEBIAN_BOOKWORM && RK_DEBIAN_ARM64
+	depends on RK_CHIP_FAMILY = "rk3576" || RK_CHIP_FAMILY = "rk3588"
+	default "auto"
+	help
+	  auto installs the command line package on supported server and desktop
+	  images. Desktop images also install the Cheese and guvcview adapter.
+	  Set 1 to require support for the selected platform, or 0 to disable
+	  the ArmSoM camera packages.
+
 endif # Debian
 endmenuconfig # Debian

@@ -234,21 +234,31 @@ build_debian()
 	message "=========================================="
 
 	cd "$RK_DEBIAN_NUMBER"
-	
+
+	local camera_key=""
+	local -a camera_debs
+	if [ "$RK_DEBIAN_NUMBER" = debian12 ] &&
+		[ "$RK_ROOTFS_IMAGE" = "linaro-$ROOTFS_SOC-$RK_ROOTFS_TARGET-rootfs.img" ]; then
+		source ./camera-packages.sh
+		select_camera_packages "$ROOTFS_SOC" "$ARCH" "$RK_ROOTFS_TARGET" || return 1
+	fi
+
 	## Not always using full build
-	if [ -f $RK_ROOTFS_IMAGE ]; then
+	if [ -f "$RK_ROOTFS_IMAGE" ] &&
+		{ [ -z "$camera_key" ] || camera_cache_matches "$RK_ROOTFS_IMAGE"; }; then
 	# image build with SDK
 		notice "[    Already Exists IMG,  Skip Make Debian Scripts    ]"
 		notice "[ Delate $RK_ROOTFS_IMAGE To Rebuild Debian IMG ]"
 		ln -rsf "$PWD/$RK_ROOTFS_IMAGE" "$IMAGE_DIR/rootfs.ext4"
-	elif [ -f linaro-$RK_ROOTFS_TARGET-rootfs.img  ]; then
+	elif [ -f "linaro-$RK_ROOTFS_TARGET-rootfs.img" ] &&
+		{ [ -z "$camera_key" ] || camera_cache_matches "linaro-$RK_ROOTFS_TARGET-rootfs.img"; }; then
 	# image build with debian scripts
 		notice Use linaro-$RK_ROOTFS_TARGET-rootfs.img to build update.img
 		ln -rsf "$PWD/linaro-$RK_ROOTFS_TARGET-rootfs.img" \
 			"$IMAGE_DIR/rootfs.ext4"
 	else
 	# building iamge
-		notice "No $RK_ROOTFS_IMAGE, Run Make Debian Scripts"
+		notice "Building $RK_ROOTFS_IMAGE"
 			if [ ! -f linaro-$RK_DEBIAN_VERSION-$RK_ROOTFS_TARGET-$ARCH-alip-*.tar.gz ]; then
 				notice "build linaro-$RK_DEBIAN_VERSION-$RK_ROOTFS_TARGET-$ARCH-alip-*.tar.gz"
 				RELEASE=$RK_DEBIAN_VERSION TARGET=$RK_ROOTFS_TARGET ARCH=$ARCH \
