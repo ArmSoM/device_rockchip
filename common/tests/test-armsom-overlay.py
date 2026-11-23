@@ -212,6 +212,48 @@ class OverlayTests(unittest.TestCase):
         ui.popup = Mock(return_value='Back')
         return ui
 
+    def test_group_comments_are_display_only(self):
+        grouped = TEXT.replace('#overlay_start', '# menu-group: Ignored outside block\n#overlay_start')
+        grouped = grouped.replace('#dtoverlay=/dtb/overlay/uart', '# menu-group: 40PIN peripherals\n#dtoverlay=/dtb/overlay/uart')
+        grouped = grouped.replace('dtoverlay=/dtb/overlay/camera', '# menu-group: Cameras\ndtoverlay=/dtb/overlay/camera')
+        self.target.write_text(grouped)
+        config = m.Config(self.boot)
+        self.assertEqual([e.group for e in config.entries], ['40PIN peripherals', '40PIN peripherals', 'Cameras'])
+        self.assertEqual(config.render(config.selected()), grouped.encode())
+        config.save({'i2c.dtbo', 'camera.dtbo'})
+        self.assertEqual(self.target.read_text(), grouped.replace('#dtoverlay=/dtb/overlay/i2c', 'dtoverlay=/dtb/overlay/i2c'))
+
+    def test_grouped_rows_preserve_selectable_indices(self):
+        self.config.entries[0].group = self.config.entries[1].group = '40PIN'
+        self.config.entries[2].group = 'Module connector (CN1)'
+        rows = m.grouped_rows(self.config.entries, ['UART', 'I2C', 'Camera'])
+        self.assertEqual(rows, [(None, '-- 40PIN --'), (0, 'UART'), (1, 'I2C'),
+                                (None, '-- Module connector (CN1) --'), (2, 'Camera')])
+
+    def test_legacy_uenv_has_no_added_headings(self):
+        self.assertEqual(m.grouped_rows(self.config.entries, ['A', 'B', 'C']),
+                         [(0, 'A'), (1, 'B'), (2, 'C')])
+
+    def test_group_navigation_skips_headings(self):
+        self.config.entries[0].group = '40PIN'
+        self.config.entries[1].group = self.config.entries[2].group = 'Module connector (CN1)'
+        ui = self.ui(set())
+        ui.row = ui.top = 0
+        ui.focus, ui.button = 'list', 2
+        ui.status = ''
+        ui.normal, ui.heading, ui.active = 0, 1, 2
+        ui.base = Mock(return_value=True)
+        ui.screen = Mock()
+        ui.screen.getmaxyx.return_value = (20, 80)
+        ui.screen.getch.side_effect = [m.curses.KEY_DOWN, ord(' '), 27]
+        ui.put, ui.button_row = Mock(), Mock()
+        ui.review = Mock(return_value=True)
+        ui.run()
+        self.assertEqual(ui.row, 1)
+        self.assertEqual(ui.selected, {'i2c.dtbo'})
+        self.assertTrue(any('-- 40PIN --' in str(c) for c in ui.put.call_args_list))
+        self.assertTrue(any('Group: Module connector (CN1)' in str(c) for c in ui.put.call_args_list))
+
     def test_review_back_does_not_write(self):
         ui = self.ui({'uart.dtbo'})
         self.assertFalse(ui.review())

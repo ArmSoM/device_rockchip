@@ -66,6 +66,7 @@ class Entry:
     label: str
     resources: set
     compatible: set
+    group: str = ''
 
     @property
     def name(self):
@@ -101,17 +102,22 @@ class Config:
         elif (self.boot / 'rk-kernel.dtb').is_file():
             self.board_compatible = set(fdt_property(self.boot / 'rk-kernel.dtb', '/', 'compatible').split())
         names = set()
+        group = ''
         for i, line in enumerate(self.lines):
             if not starts[0] < i < ends[0]:
                 if re.match(r'\s*dtoverlay\s*=', line):
                     raise ConfigError('Active dtoverlay outside the managed block; review uEnv manually.')
+                continue
+            heading = re.fullmatch(r'[ \t]*# menu-group:[ \t]*([^\r\n]+)\n?', line)
+            if heading:
+                group = heading[1].strip()
                 continue
             if re.match(r'^\s*#?\s*dtoverlay\b', line):
                 m = re.fullmatch(r'[ \t]*(#?)(dtoverlay=/[A-Za-z0-9_./+-]+\.dtbo(?:,[^\s]+)*)\n?', line)
                 if not m:
                     raise ConfigError(f'Unsupported dtoverlay syntax at line {i + 1}; edit manually.')
                 name = Path(m[2].split(',', 1)[0].split('=', 1)[1]).name
-                e = Entry(i, m[2], not bool(m[1]), '', set(), set())
+                e = Entry(i, m[2], not bool(m[1]), '', set(), set(), group)
                 if e.name in names:
                     raise ConfigError(f'Duplicate overlay: {e.name}')
                 names.add(e.name)
@@ -307,6 +313,18 @@ def query_console_size():
     return None
 
 
+def grouped_rows(entries, labels):
+    """Display-only headings: selectable indices continue to address overlays."""
+    rows = []
+    previous = None
+    for index, (entry, label) in enumerate(zip(entries, labels)):
+        if entry.group and entry.group != previous:
+            rows.append((None, '-- ' + entry.group + ' --'))
+        rows.append((index, label))
+        previous = entry.group
+    return rows
+
+
 class OverlayUI:
     """Keyboard UI; only explicit Save or Review/OK writes configuration."""
     buttons = ('Exit', 'Save', 'Select', 'Help')
@@ -457,7 +475,7 @@ class OverlayUI:
 
     def help(self):
         entry = self.config.entries[self.row]
-        lines = [entry.label, 'DTBO: ' + entry.name,
+        lines = [entry.label, 'Group: ' + (entry.group or 'Overlays'), 'DTBO: ' + entry.name,
                  self.config.help_text.get(entry.name, 'No additional board notes.'), '',
                  'Up/Down: move through overlays. Space: enable/remove overlay.',
                  'Enter in the list: confirm selection and focus Save.',
@@ -478,9 +496,6 @@ class OverlayUI:
                 continue
             h, w = self.screen.getmaxyx()
             count = h - 10
-            self.top = max(0, min(self.top, self.row))
-            if self.row >= self.top + count:
-                self.top = self.row - count + 1
             pending = self.selected != self.config.selected()
             self.put(1, 3, self.config.path.name + ('   [Unsaved]' if pending else '   [Saved]'), self.heading)
             self.put(2, 3, 'Arrows: move   Space: on/off   Enter: confirm   Tab: list/buttons')
@@ -489,15 +504,25 @@ class OverlayUI:
             for n, entry in enumerate(self.config.entries):
                 suffix = '' if self.config.overlay_path(entry).is_file() else ' [DTBO missing]'
                 labels.append(f'{n + 1:2d}.  [{"*" if entry.name in self.selected else " "}] {entry.label}{suffix}')
-            # Center the list as one aligned block, with a compact highlight bar.
-            list_width = min(w - 6, max(map(len, labels)) + 2)
+            rows = grouped_rows(self.config.entries, labels)
+            current = next(i for i, (entry_index, _) in enumerate(rows) if entry_index == self.row)
+            self.top = max(0, min(self.top, current, max(0, len(rows) - count)))
+            if current >= self.top + count:
+                self.top = current - count + 1
+            # Center headings and entries as one aligned block. Headings cannot
+            # receive focus or change the entry index used by Space and Enter.
+            list_width = min(w - 6, max(len(label) for _, label in rows) + 2)
             list_x = (w - list_width) // 2
-            visible = labels[self.top:self.top + count]
+            visible = rows[self.top:self.top + count]
             list_y = 4 + (count - len(visible)) // 2
-            for offset, label in enumerate(visible):
-                style = self.active if self.focus == 'list' and self.top + offset == self.row else self.normal
+            for offset, (entry_index, label) in enumerate(visible):
+                style = self.heading if entry_index is None else self.normal
+                if self.focus == 'list' and entry_index == self.row:
+                    style = self.active
                 self.put(list_y + offset, list_x, (' ' + label).ljust(list_width)[:list_width], style)
-            self.put(h - 5, 3, f'{self.row + 1}/{len(self.config.entries)}   Focus: {self.focus}')
+            group = self.config.entries[self.row].group
+            context = '   Group: ' + group if group else ''
+            self.put(h - 5, 3, f'{self.row + 1}/{len(self.config.entries)}   Focus: {self.focus}' + context)
             self.put(h - 4, 3, self.status)
             self.button_row(self.buttons, self.button, h - 2, self.focus == 'buttons')
             self.screen.refresh()
