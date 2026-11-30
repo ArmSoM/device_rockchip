@@ -228,12 +228,12 @@ rootfs_cache_matches()
 
 	[ "$distro" = debian12 ] || return 0
 	[ -z "$camera_key" ] || camera_cache_matches "$image" || return 1
-	[ -n "$board_overlay" ] || return 0
+	[ -n "$display_overlay" ] || return 0
 
-	[ -d "$board_overlay" ] || return 1
+	[ -d "$display_overlay" ] || return 1
 	while IFS= read -r -d '' file; do
-		cmp -s "$file" <(debugfs -R "cat /${file#"$board_overlay"/}" "$image" 2>/dev/null) || return 1
-	done < <(find "$board_overlay" -type f -print0)
+		cmp -s "$file" <(debugfs -R "cat /${file#"$display_overlay"/}" "$image" 2>/dev/null) || return 1
+	done < <(find "$display_overlay" -type f -print0)
 }
 
 build_debian()
@@ -260,13 +260,13 @@ build_debian()
 	cd "$RK_DEBIAN_NUMBER"
 
 	local standard_image="linaro-$ROOTFS_SOC-$RK_ROOTFS_TARGET-rootfs.img"
-	local camera_key="" board_overlay=""
+	local camera_key="" display_overlay=""
 	local -a camera_debs
 	if [ "$RK_DEBIAN_NUMBER" = debian12 ] && [ "$RK_ROOTFS_IMAGE" = "$standard_image" ]; then
 		source ./camera-packages.sh
 		select_camera_packages "$ROOTFS_SOC" "$ARCH" "$RK_ROOTFS_TARGET" || return 1
-		if [ "$RK_KERNEL_DTS_NAME/$ROOTFS_SOC/$ARCH/$RK_ROOTFS_TARGET" = rk3528-armsom-sige1/rk3528/arm64/xfce ]; then
-			board_overlay=overlay-sige1-xfce
+		if [ "$ROOTFS_SOC/$ARCH/$RK_ROOTFS_TARGET" = rk3528/arm64/xfce ]; then
+			display_overlay=overlay-rk3528-utgard-450-xfce
 		fi
 	fi
 
