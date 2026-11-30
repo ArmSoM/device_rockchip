@@ -212,6 +212,30 @@ rootfs_soc()
 	esac
 }
 
+# Validate the contents of SDK-managed images before reusing either cache name.
+rootfs_cache_matches()
+{
+	local image=$1 distro=$2 file
+	[ -f "$image" ] || return 1
+	[ "$RK_ROOTFS_IMAGE" = "$standard_image" ] || return 0
+
+	case "$distro" in
+		debian11|debian12|ubuntu22.04|ubuntu24.04)
+			file=usr/bin/wifibt-init.sh
+			cmp -s "overlay/$file" <(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
+			;;
+	esac
+
+	[ "$distro" = debian12 ] || return 0
+	[ -z "$camera_key" ] || camera_cache_matches "$image" || return 1
+	[ -n "$board_overlay" ] || return 0
+
+	[ -d "$board_overlay" ] || return 1
+	while IFS= read -r -d '' file; do
+		cmp -s "$file" <(debugfs -R "cat /${file#"$board_overlay"/}" "$image" 2>/dev/null) || return 1
+	done < <(find "$board_overlay" -type f -print0)
+}
+
 build_debian()
 {
 	check_config RK_DEBIAN || false
@@ -235,23 +259,24 @@ build_debian()
 
 	cd "$RK_DEBIAN_NUMBER"
 
-	local camera_key=""
+	local standard_image="linaro-$ROOTFS_SOC-$RK_ROOTFS_TARGET-rootfs.img"
+	local camera_key="" board_overlay=""
 	local -a camera_debs
-	if [ "$RK_DEBIAN_NUMBER" = debian12 ] &&
-		[ "$RK_ROOTFS_IMAGE" = "linaro-$ROOTFS_SOC-$RK_ROOTFS_TARGET-rootfs.img" ]; then
+	if [ "$RK_DEBIAN_NUMBER" = debian12 ] && [ "$RK_ROOTFS_IMAGE" = "$standard_image" ]; then
 		source ./camera-packages.sh
 		select_camera_packages "$ROOTFS_SOC" "$ARCH" "$RK_ROOTFS_TARGET" || return 1
+		if [ "$RK_KERNEL_DTS_NAME/$ROOTFS_SOC/$ARCH/$RK_ROOTFS_TARGET" = rk3528-armsom-sige1/rk3528/arm64/xfce ]; then
+			board_overlay=overlay-sige1-xfce
+		fi
 	fi
 
 	## Not always using full build
-	if [ -f "$RK_ROOTFS_IMAGE" ] &&
-		{ [ -z "$camera_key" ] || camera_cache_matches "$RK_ROOTFS_IMAGE"; }; then
+	if rootfs_cache_matches "$RK_ROOTFS_IMAGE" "$RK_DEBIAN_NUMBER"; then
 	# image build with SDK
 		notice "[    Already Exists IMG,  Skip Make Debian Scripts    ]"
 		notice "[ Delate $RK_ROOTFS_IMAGE To Rebuild Debian IMG ]"
 		ln -rsf "$PWD/$RK_ROOTFS_IMAGE" "$IMAGE_DIR/rootfs.ext4"
-	elif [ -f "linaro-$RK_ROOTFS_TARGET-rootfs.img" ] &&
-		{ [ -z "$camera_key" ] || camera_cache_matches "linaro-$RK_ROOTFS_TARGET-rootfs.img"; }; then
+	elif rootfs_cache_matches "linaro-$RK_ROOTFS_TARGET-rootfs.img" "$RK_DEBIAN_NUMBER"; then
 	# image build with debian scripts
 		notice Use linaro-$RK_ROOTFS_TARGET-rootfs.img to build update.img
 		ln -rsf "$PWD/linaro-$RK_ROOTFS_TARGET-rootfs.img" \
@@ -296,13 +321,14 @@ build_ubuntu()
 
 	cd "$RK_UBUNTU_NUMBER"
 
+	local standard_image="ubuntu-$ROOTFS_SOC-$RK_ROOTFS_TARGET-rootfs.img"
 	## Not always using full build
-	if [ -f $RK_ROOTFS_IMAGE ]; then
+	if rootfs_cache_matches "$RK_ROOTFS_IMAGE" "$RK_UBUNTU_NUMBER"; then
 	# image build with SDK
 		notice "[    Already Exists IMG,  Skip Make Ubuntu Scripts    ]"
 		notice "[ Delate $RK_ROOTFS_IMAGE To Rebuild Ubuntu IMG ]"
 		ln -rsf "$PWD/$RK_ROOTFS_IMAGE" "$IMAGE_DIR/rootfs.ext4"
-	elif [ -f ubuntu-$RK_ROOTFS_TARGET-rootfs.img  ]; then
+	elif rootfs_cache_matches "ubuntu-$RK_ROOTFS_TARGET-rootfs.img" "$RK_UBUNTU_NUMBER"; then
 	# image build with ubuntu scripts
 		notice Use ubuntu-$RK_ROOTFS_TARGET-rootfs.img to build update.img
 		ln -rsf "$PWD/ubuntu-$RK_ROOTFS_TARGET-rootfs.img" \
