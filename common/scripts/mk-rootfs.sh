@@ -227,6 +227,18 @@ rootfs_cache_matches()
 	esac
 
 	[ "$distro" = debian12 ] || return 0
+	case "$RK_ROOTFS_TARGET" in
+		gnome|xfce|lxde)
+			file=etc/wireplumber/bluetooth.lua.d/80-pulseaudio-bluetooth.lua
+			cmp -s "overlay-desktop/$file" <(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
+			debugfs -R 'cat /var/lib/dpkg/status' "$image" 2>/dev/null |
+				awk -v RS='' '
+					/(^|\n)Package: pulseaudio-module-bluetooth(\n|$)/ &&
+					/(^|\n)Status: (install|hold) ok installed(\n|$)/ { installed = 1 }
+					END { exit !installed }
+				' || return 1
+			;;
+	esac
 	[ -z "$camera_key" ] || camera_cache_matches "$image" || return 1
 	[ -n "$display_overlay" ] || return 0
 
