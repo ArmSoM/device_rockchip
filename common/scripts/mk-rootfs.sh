@@ -227,6 +227,14 @@ rootfs_cache_matches()
 	esac
 
 	[ "$distro" = debian12 ] || return 0
+	# Rebuild older images with the loose script, and images made with a different deb.
+	local -a overlay_debs=(packages/arm64/armsom/armsom-overlay_*_arm64.deb)
+	local expected installed
+	[[ ${#overlay_debs[@]} = 1 && -f ${overlay_debs[0]} ]] || return 1
+	expected=$(sha256sum -- "${overlay_debs[0]}") || return 1
+	installed=$(debugfs -R 'cat /var/lib/armsom/overlay-package.sha256' "$image" 2>/dev/null) || return 1
+	[[ ${expected%% *} = "$installed" ]] || return 1
+
 	case "$RK_ROOTFS_TARGET" in
 		gnome|xfce|lxde)
 			file=etc/wireplumber/bluetooth.lua.d/80-pulseaudio-bluetooth.lua
