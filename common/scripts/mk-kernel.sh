@@ -121,29 +121,54 @@ do_build_extboot()
 	UENV_DIR=$RK_CHIP_FAMILY
 
 	rm -rf $EXTBOOT_DIR
-	mkdir -p $EXTBOOT_DTB_DIR/overlay 
+	mkdir -p "$EXTBOOT_DTB_DIR"
 	mkdir -p $EXTBOOT_DIR/{uEnv,kerneldeb,extlinux}
-
-	cp ${RK_SDK_DIR}/$RK_KERNEL_IMG $EXTBOOT_DIR/Image-$KERNEL_VER
 
 	echo -e "label kernel-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tkernel /Image-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tdevicetreedir /" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tappend  root=/dev/mmcblk0p3 earlyprintk console=ttyFIQ0 console=tty1 consoleblank=0 loglevel=7 rootwait rw rootfstype=ext4 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 switolb=1 coherent_pool=1m" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 
-	cp ${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/*.dtb $EXTBOOT_DTB_DIR
-	cp ${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/overlay/*.dtbo $EXTBOOT_DTB_DIR/overlay
-
-	cp ${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/uEnv*.txt $EXTBOOT_DIR/uEnv
-	cp ${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/$UENV_DIR/*.txt $EXTBOOT_DIR/uEnv
-	sed -i "s/^uname_r=.*/uname_r=${KERNEL_VER}/" $EXTBOOT_DIR/uEnv/uEnv*.txt
-	sed -i "/^uname_r=.*/a initrd=initrd-${KERNEL_MAIN_VER}" $EXTBOOT_DIR/uEnv/uEnv*.txt
-	if [ $RK_ROOTFS_SYSTEM == "buildroot" ]; then
-		sed -i '/^cmdline=/s/console=tty1 *//g' $EXTBOOT_DIR/uEnv/uEnv*.txt
+	if [ -n "$packaged_kernel" ]; then
+		# Use the package as the sole source of its kernel, DTBs and menus.
+		(set -o pipefail; dpkg-deb --fsys-tarfile "$packaged_kernel" |
+			tar -xf - -C "$EXTBOOT_DIR" --strip-components=2 ./boot) || {
+			fatal "Cannot extract boot files from $packaged_kernel"
+			return 1
+		}
+		[ -s "$EXTBOOT_DIR/Image-$KERNEL_VER" ] || fatal "Kernel DEB has no expected boot image"
+	else
+		cp "$RK_SDK_DIR/$RK_KERNEL_IMG" "$EXTBOOT_DIR/Image-$KERNEL_VER"
+		run_command $KMAKE dtbs_install "INSTALL_DTBS_PATH=$EXTBOOT_DTB_DIR"
+		if [ -d "$EXTBOOT_DTB_DIR/rockchip" ]; then
+			mv "$EXTBOOT_DTB_DIR"/rockchip/* "$EXTBOOT_DTB_DIR/"
+			rmdir "$EXTBOOT_DTB_DIR/rockchip"
+		fi
+		cp "${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/"uEnv*.txt "$EXTBOOT_DIR/uEnv"
+		cp "${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/$UENV_DIR/"*.txt "$EXTBOOT_DIR/uEnv"
+		sed -i "s/^uname_r=.*/uname_r=${KERNEL_VER}/" "$EXTBOOT_DIR/uEnv/"uEnv*.txt
+		sed -i "/^uname_r=.*/a initrd=initrd-${KERNEL_MAIN_VER}" "$EXTBOOT_DIR/uEnv/"uEnv*.txt
+		if [ "$RK_ROOTFS_SYSTEM" = buildroot ]; then
+			sed -i '/^cmdline=/s/console=tty1 *//g' "$EXTBOOT_DIR/uEnv/"uEnv*.txt
+		fi
+		cp "${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/boot.cmd" "$EXTBOOT_DIR/"
 	fi
 
-	cp ${RK_SDK_DIR}/${RK_KERNEL_DTS_DIR}/uEnv/boot.cmd $EXTBOOT_DIR/
-	cp $EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb $EXTBOOT_DIR/rk-kernel.dtb
+	# The package serves the whole platform. Select the carrier for this image.
+	if [[ "$RK_KERNEL_DTS_NAME" = rk*-armsom-* ]]; then
+		local board_menu="uEnv${RK_KERNEL_DTS_NAME#*-}.txt"
+		if [ -f "$EXTBOOT_DIR/uEnv/$board_menu" ]; then
+			ln -sfn "$board_menu" "$EXTBOOT_DIR/uEnv/uEnv.txt"
+		elif [ -f "$RK_SDK_DIR/$RK_KERNEL_DTS_DIR/uEnv/$UENV_DIR/$board_menu" ]; then
+			fatal "Missing board menu $board_menu in boot files for $RK_KERNEL_DTS_NAME"
+			return 1
+		fi
+	fi
+	# A shared package leaves the active selector to the image or the machine.
+	if [ ! -e "$EXTBOOT_DIR/uEnv/uEnv.txt" ] && [ -f "$EXTBOOT_DIR/uEnv/uEnvArmsom.txt" ]; then
+		ln -sfn uEnvArmsom.txt "$EXTBOOT_DIR/uEnv/uEnv.txt"
+	fi
+	cp "$EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb" "$EXTBOOT_DIR/rk-kernel.dtb"
 
 	if [[ -e ${RK_SDK_DIR}/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER ]]; then
 		cp -v ${RK_SDK_DIR}/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER $EXTBOOT_DIR/initrd-$KERNEL_MAIN_VER
@@ -153,18 +178,12 @@ do_build_extboot()
 		mkimage -T script -C none -d $EXTBOOT_DIR/boot.cmd $EXTBOOT_DIR/boot.scr
 	fi
 
-	cp ${RK_SDK_DIR}/kernel/.config $EXTBOOT_DIR/config-$KERNEL_VER
-	cp ${RK_SDK_DIR}/kernel/System.map $EXTBOOT_DIR/System.map-$KERNEL_VER
+	if [ -z "$packaged_kernel" ]; then
+		cp "$RK_SDK_DIR/kernel/.config" "$EXTBOOT_DIR/config-$KERNEL_VER"
+		cp "$RK_SDK_DIR/kernel/System.map" "$EXTBOOT_DIR/System.map-$KERNEL_VER"
+	fi
 	cp ${RK_SDK_DIR}/kernel/logo_kernel.bmp $EXTBOOT_DIR/
 	cp ${RK_SDK_DIR}/kernel/logo.bmp $EXTBOOT_DIR/
-
-	if [ -n "$packaged_kernel" ]; then
-		# Extract only boot payload; never run target package hooks on the host.
-		rm -f "$EXTBOOT_DIR/Image-$KERNEL_VER"
-		dpkg-deb --fsys-tarfile "$packaged_kernel" | tar -xf - -C "$EXTBOOT_DIR" --strip-components=2 ./boot
-		[ -s "$EXTBOOT_DIR/Image-$KERNEL_VER" ] || fatal "Kernel DEB has no expected boot image"
-		cp "$EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb" "$EXTBOOT_DIR/rk-kernel.dtb"
-	fi
 
 	if [ $RK_ROOTFS_SYSTEM == "ubuntu" ] || [ $RK_ROOTFS_SYSTEM == "debian" ]; then
 		cp ${RK_SDK_DIR}/linux-headers-"$KERNEL_VER"_"$KERNEL_VER"-*.deb $EXTBOOT_DIR/kerneldeb
