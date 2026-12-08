@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+umask 022
+
+# The runtime config belongs to the udev process. Readers see either complete
+# configuration through rename, including during concurrent USB events.
+state_dir=/run/armsom-audio
+models=/usr/share/alsa/ucm2/ArmSoM/boards.list
+sound=/sys/class/sound
+model_file=/sys/firmware/devicetree/base/model
+
+[ -r "$model_file" ] && [ -r "$models" ] || exit 0
+model=$(tr -d '\000' < "$model_file")
+entry=$(awk -F '|' -v model="$model" '$1 == model { print $2 "|" $3; exit }' "$models")
+[ -n "$entry" ] || exit 0
+longname=${entry%|*}
+route=${entry##*|}
+
+mkdir -p "$state_dir"
+exec 9>"$state_dir/lock"
+flock -x 9
+output=$state_dir/route.conf
+playback=
+capture=
+usb_capture=
+
+for card in "$sound"/card[0-9]*; do
+    [ -r "$card/id" ] || continue
+    if ! IFS= read -r id < "$card/id"; then continue; fi
+    case "$id" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+    # A card may disappear while udev workers handle independent events.
+    number=${card##*card}
+    for property in simple-audio-card,name rockchip,card-name; do
+        name_file=$card/device/of_node/$property
+        [ -r "$name_file" ] || continue
+        name=$(tr -d '\000' < "$name_file") || continue
+        [ "$name" = "$longname" ] || continue
+        [ ! -e "$sound/pcmC${number}D0p" ] || playback="plughw:CARD=$id,DEV=0"
+        [ ! -e "$sound/pcmC${number}D0c" ] || capture="plughw:CARD=$id,DEV=0"
+        break
+    done
+
+    # Sige1's RK3528 analog codec has no ADC. Use the first USB capture
+    # endpoint when one is present; card and PCM numbers need not be zero.
+    [ "$route" = rk3528-lineout ] && [ -z "$usb_capture" ] || continue
+    driver=$(readlink -f "$card/device/driver") || continue
+    [ "${driver##*/}" = snd-usb-audio ] || continue
+    for pcm in "$sound"/pcmC"${number}"D*c; do
+        [ -e "$pcm" ] || continue
+        device=${pcm##*D}
+        usb_capture="plughw:CARD=$id,DEV=${device%c}"
+        break
+    done
+done
+
+if [ -z "$playback" ]; then
+    rm -f "$output"
+    exit 0
+fi
+if [ "$route" = rk3528-lineout ]; then capture=$usb_capture; fi
+temp=$(mktemp "$state_dir/.route.XXXXXXXX")
+trap 'rm -f "$temp"' EXIT
+{
+    printf '%s\n' '</usr/lib/armsom-audio/default-pcm.conf>'
+    printf 'armsom_route_automatic {\n    type asym\n    playback.pcm "%s"\n' "$playback"
+    if [ -n "$capture" ]; then
+        printf '    capture.pcm "%s"\n' "$capture"
+    fi
+    printf '}\n'
+} > "$temp"
+chmod 0644 "$temp"
+mv -f "$temp" "$output"

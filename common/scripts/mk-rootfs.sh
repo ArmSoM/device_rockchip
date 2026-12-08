@@ -257,6 +257,15 @@ rootfs_cache_matches()
 			;;
 	esac
 
+	case "$distro" in
+		ubuntu22.04|debian12)
+			local audio_expected audio_installed
+			audio_expected=$(bash ../device/rockchip/common/data/armsom-audio/install.sh --signature overlay/usr/share/alsa/ucm2/ucm.conf) || return 1
+			audio_installed=$(debugfs -R 'cat /usr/share/alsa/ucm2/ArmSoM/build.sha256' "$image" 2>/dev/null) || return 1
+			[ "$audio_installed" = "$audio_expected" ] || return 1
+			;;
+	esac
+
 	if [ "$distro" = ubuntu22.04 ]; then
 		ubuntu_resize_cache_matches "$image"
 		return $?

@@ -1,0 +1,8 @@
+# Device-tree model | ALSA card long name | audio route
+ArmSom RK3528 sige1 Board|rk3528-acodec|rk3528-lineout
+ArmSoM RK3528 Sige1 Board|rk3528-acodec|rk3528-lineout
+ArmSoM Sige5|rockchip,es8388-codec|es8388-mic-pads
+ArmSom RK3588 sige7 Board|rockchip-es8316|es8316-mic-pads
+ArmSoM RK3588s sige7s Board|rockchip,es8316-codec|es8316-headset
+ArmSoM CM5 IO|rockchip,es8388-codec|es8388-mic-pads
+ArmSoM RK3588s CM7s Board|rockchip,es8388|es8388-onboard-mic

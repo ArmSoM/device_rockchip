@@ -1,0 +1,10 @@
+#!/bin/sh
+# Compatibility entry point for the documented manual ES8316 setup command.
+# Ordinary boots initialize the card through alsactl and its board UCM.
+set -eu
+case "$(tr -d '\000' < /sys/firmware/devicetree/base/model)" in
+    "ArmSom RK3588 sige7 Board") card=rockchipes8316 ;;
+    "ArmSoM RK3588s sige7s Board") card=rockchipes8316c ;;
+    *) exit 0 ;;
+esac
+exec alsactl init "$card"

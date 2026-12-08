@@ -1,0 +1,2 @@
+# A USB microphone may expose its capture PCM after the control device.
+SUBSYSTEM=="sound", ACTION=="add|remove", KERNEL=="controlC*|pcmC*|card[0-9]*", RUN+="/usr/lib/armsom-audio/update-default"
