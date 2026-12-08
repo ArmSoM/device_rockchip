@@ -259,10 +259,8 @@ rootfs_cache_matches()
 
 	case "$distro" in
 		ubuntu22.04|debian12)
-			local audio_expected audio_installed
-			audio_expected=$(bash ../device/rockchip/common/data/armsom-audio/install.sh --signature overlay/usr/share/alsa/ucm2/ucm.conf) || return 1
-			audio_installed=$(debugfs -R 'cat /usr/share/alsa/ucm2/ArmSoM/build.sha256' "$image" 2>/dev/null) || return 1
-			[ "$audio_installed" = "$audio_expected" ] || return 1
+			bash ../device/rockchip/common/data/armsom-audio/cache-matches.sh \
+				overlay/usr/share/alsa/ucm2/ucm.conf "$image" || return 1
 			;;
 	esac
 
