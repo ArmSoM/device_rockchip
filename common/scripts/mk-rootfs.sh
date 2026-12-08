@@ -212,6 +212,37 @@ rootfs_soc()
 	esac
 }
 
+# Compare the Ubuntu 22.04 resize files and their boot-time activation.
+ubuntu_resize_cache_matches()
+{
+	local image=$1 file target
+	local unit=usr/lib/systemd/system/resize-all.service
+	local enable_link=etc/systemd/system/sysinit.target.wants/resize-all.service
+	local -x LC_ALL=C
+
+	for file in usr/bin/resize-helper usr/bin/disk-helper "$unit"; do
+		cmp -s "overlay/$file" <(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
+	done
+
+	target=$(readlink "overlay/$enable_link") || return 1
+	debugfs -R "stat /$enable_link" "$image" 2>/dev/null |
+		grep -Fx "Fast link dest: \"$target\"" >/dev/null || return 1
+	cmp -s "overlay/$unit" <(debugfs -R "cat $target" "$image" 2>/dev/null) || return 1
+
+	if debugfs -R 'stat /etc/systemd/system/resize-all.service' "$image" 2>/dev/null |
+		grep '^Inode:' >/dev/null; then
+		return 1
+	fi
+
+	for file in usr/bin/resize-helper usr/sbin/resize2fs; do
+		debugfs -R "stat /$file" "$image" 2>/dev/null | awk '
+			$3 == "Type:" && $4 == "regular" && $5 == "Mode:" &&
+				$6 ~ /^[0-7]?[1357][0-7][0-7]$/ { executable = 1 }
+			END { exit !executable }
+		' || return 1
+	done
+}
+
 # Validate the contents of SDK-managed images before reusing either cache name.
 rootfs_cache_matches()
 {
@@ -225,6 +256,11 @@ rootfs_cache_matches()
 			cmp -s "overlay/$file" <(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
 			;;
 	esac
+
+	if [ "$distro" = ubuntu22.04 ]; then
+		ubuntu_resize_cache_matches "$image"
+		return $?
+	fi
 
 	[ "$distro" = debian12 ] || return 0
 	# Rebuild older images with the loose script, and images made with a different deb.
