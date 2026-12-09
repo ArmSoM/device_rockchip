@@ -259,6 +259,16 @@ rootfs_cache_matches()
 
 	case "$distro" in
 		ubuntu22.04|debian12)
+			file=etc/profile.d/gst.sh
+			[ -s "overlay/$file" ] || return 1
+			cmp -s <(sed -z 's/\r\n/\n/g' "overlay/$file") \
+				<(debugfs -R "cat /$file" "$image" 2>/dev/null | sed -z 's/\r\n/\n/g') || return 1
+			if [ "${RK_ROOTFS_DEBUG:-}" = debug ]; then
+				file=rockchip-test/camera/camera_usb_test.sh
+				[ -s "overlay-debug/$file" ] || return 1
+				cmp -s <(sed -z 's/\r\n/\n/g' "overlay-debug/$file") \
+					<(debugfs -R "cat /$file" "$image" 2>/dev/null | sed -z 's/\r\n/\n/g') || return 1
+			fi
 			bash ../device/rockchip/common/data/armsom-audio/cache-matches.sh \
 				overlay/usr/share/alsa/ucm2/ucm.conf "$image" || return 1
 			;;
