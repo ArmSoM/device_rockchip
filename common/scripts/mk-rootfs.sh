@@ -243,6 +243,23 @@ ubuntu_resize_cache_matches()
 	done
 }
 
+# XFCE images must contain the backport used by the current SDK.
+ubuntu_xfce_cache_matches()
+{
+	local image=$1 expected installed
+	local -a settings_debs=(packages/arm64/xfce-xsettings/xfce4-settings_*_arm64.deb)
+
+	case "$ARCH/$RK_ROOTFS_TARGET" in
+		arm64/xfce|arm64/xfce-full) ;;
+		*) return 0 ;;
+	esac
+
+	[[ ${#settings_debs[@]} = 1 && -f ${settings_debs[0]} ]] || return 1
+	expected=$(sha256sum -- "${settings_debs[0]}") || return 1
+	installed=$(debugfs -R 'cat /var/lib/armsom/xfce-xsettings.sha256' "$image" 2>/dev/null) || return 1
+	[ "${expected%% *}" = "$installed" ]
+}
+
 # Validate the contents of SDK-managed images before reusing either cache name.
 rootfs_cache_matches()
 {
@@ -275,7 +292,7 @@ rootfs_cache_matches()
 	esac
 
 	if [ "$distro" = ubuntu22.04 ]; then
-		ubuntu_resize_cache_matches "$image"
+		ubuntu_xfce_cache_matches "$image" && ubuntu_resize_cache_matches "$image"
 		return $?
 	fi
 
