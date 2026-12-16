@@ -260,14 +260,17 @@ ubuntu_xfce_cache_matches()
 	[ "${expected%% *}" = "$installed" ]
 }
 
-# The RK3588 IQ package keeps the same name and version across calibrations.
+# The RK3576 and RK3588 IQ packages keep the same name and version across calibrations.
 # Compare its payload manifest even on images without the desktop camera app.
-rk3588_rkaiq_cache_matches()
+rkaiq_cache_matches()
 {
 	local image=$1 expected installed
-	local deb=packages/arm64/rkaiq/camera_engine_rkaiq_rk3588_arm64.deb
+	local deb
 
-	[ "$ROOTFS_SOC/$ARCH" = rk3588/arm64 ] || return 0
+	case "$ROOTFS_SOC/$ARCH" in
+		rk3576/arm64|rk3588/arm64) deb="packages/arm64/rkaiq/camera_engine_rkaiq_${ROOTFS_SOC}_arm64.deb" ;;
+		*) return 0 ;;
+	esac
 	expected=$(dpkg-deb -I "$deb" md5sums) || return 1
 	[ -n "$expected" ] || return 1
 	installed=$(debugfs -R 'cat /var/lib/dpkg/info/camera-engine-rkaiq.md5sums' \
@@ -291,7 +294,7 @@ rootfs_cache_matches()
 
 	case "$distro" in
 		ubuntu22.04|debian12)
-			rk3588_rkaiq_cache_matches "$image" || return 1
+			rkaiq_cache_matches "$image" || return 1
 			file=etc/profile.d/gst.sh
 			[ -s "overlay/$file" ] || return 1
 			cmp -s <(sed -z 's/\r\n/\n/g' "overlay/$file") \
