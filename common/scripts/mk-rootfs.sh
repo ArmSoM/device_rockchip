@@ -260,6 +260,22 @@ ubuntu_xfce_cache_matches()
 	[ "${expected%% *}" = "$installed" ]
 }
 
+# Jammy desktop and Server share the same SoC-specific CLI package.
+ubuntu_camera_cache_matches()
+{
+	local image=$1 expected installed
+	case "$ROOTFS_SOC/$ARCH" in
+		rk3576/arm64|rk3588/arm64) ;;
+		*) return 0 ;;
+	esac
+
+	local -a debs=(packages/arm64/camera/"${ROOTFS_SOC^^}"/armsom-camera_*_arm64.deb)
+	[[ ${#debs[@]} = 1 && -f ${debs[0]} ]] || return 1
+	expected=$(sha256sum -- "${debs[0]}") || return 1
+	installed=$(debugfs -R 'cat /var/lib/armsom/camera-packages.sha256' "$image" 2>/dev/null) || return 1
+	[ "${expected%% *}" = "$installed" ]
+}
+
 # The RK3576 and RK3588 IQ packages keep the same name and version across calibrations.
 # Compare its payload manifest even on images without the desktop camera app.
 rkaiq_cache_matches()
@@ -311,6 +327,7 @@ rootfs_cache_matches()
 	esac
 
 	if [ "$distro" = ubuntu22.04 ]; then
+		ubuntu_camera_cache_matches "$image" || return 1
 		ubuntu_xfce_cache_matches "$image" && ubuntu_resize_cache_matches "$image"
 		return $?
 	fi
