@@ -1,13 +1,19 @@
 #!/bin/bash -e
 
-KERNELS=$(ls | grep kernel- || true)
+KERNELS=$(
+	for tree in kernel-[0-9]*; do
+		if [ -d "$tree" ]; then
+			printf '%s\n' "$tree"
+		fi
+	done
+)
 
 do_make_kernel_config()
 {
 	KERNEL_CONFIGS_DIR="$RK_SDK_DIR/kernel/arch/$RK_KERNEL_ARCH/configs"
 	KERNEL_CFG="$1"
 	shift
-	KERNEL_CFG_FRAGMENTS="$@"
+	KERNEL_CFG_FRAGMENTS="$*"
 
 	if [ "$RK_CHIP" = "$RK_CHIP_FAMILY" ]; then
 		POSSIBLE_FRAGMENTS="$RK_CHIP"
@@ -82,21 +88,111 @@ make_recovery_kernel_config()
 
 do_build_kerneldeb()
 {
-	rm -f linux-*.buildinfo linux-*.changes
-	rm -f linux-headers-*.deb linux-image-*.deb linux-libc-dev*.deb
+	[[ -n $RK_SDK_DIR && $PWD == "$RK_SDK_DIR" ]] || return 1
+	[[ -z $DRY_RUN ]] || { notice "Would generate kernel packages"; return 0; }
+	rm -f -- linux-*.buildinfo linux-*.changes
+	rm -f -- linux-headers-*.deb linux-image-*.deb linux-libc-dev*.deb
 	run_command $KMAKE bindeb-pkg
+}
+
+# Only SDK rootfs images with the matching boot_init.sh support shared logos.
+extboot_uses_sdk_init()
+{
+	local prefix soc=${RK_ROOTFS_SOC:-$RK_CHIP}
+	case "$RK_ROOTFS_SYSTEM" in
+		debian) [ "$RK_DEBIAN_NUMBER" = debian12 ] || return 1; prefix=linaro ;;
+		ubuntu) [ "$RK_UBUNTU_NUMBER" = ubuntu22.04 ] || return 1; prefix=ubuntu ;;
+		*) return 1 ;;
+	esac
+	# Match the RK3588S alias accepted by mk-rootfs.sh.
+	[ "${RK_ROOTFS_IMAGE/-rk3588s-/-rk3588-}" = "$prefix-${soc/rk3588s/rk3588}-$RK_ROOTFS_TARGET-rootfs.img" ]
+}
+
+# boot_init.sh moves both DEBs off /boot before installing the same payload
+# that was extracted here. New packages declare their full unpacking budget.
+check_extboot_space()
+{
+	local image=$1 largest=$2 kernel=$3 headers=$4 available required inodes free_inodes
+	required=$(dpkg-deb -f "$kernel" Armsom-Boot-Bytes) || return 1
+	inodes=$(dpkg-deb -f "$kernel" Armsom-Boot-Inodes) || return 1
+	if [[ -z $required && -z $inodes ]]; then
+		# Legacy packages lack generated control fields.
+		required=$((largest + 8 * 1024 * 1024))
+		inodes=1
+	elif [[ ! $required =~ ^[1-9][0-9]*$ || ! $inodes =~ ^[1-9][0-9]*$ ]]; then
+		fatal "Invalid kernel package boot budget"
+		return 1
+	fi
+	# ext2 reports free space in filesystem blocks, inode Blockcount in sectors.
+	local space
+	space=$(set -o pipefail
+		printf 'stats\nstat /kerneldeb/%s\nstat /kerneldeb/%s\n' "${kernel##*/}" "${headers##*/}" |
+			LC_ALL=C debugfs -f - "$image" |
+			awk '
+				/^Free blocks:/           { free = $3 }
+				/^Free inodes:/           { inodes = $3 }
+				/^Reserved block count:/  { reserved = $4 }
+				/^Block size:/            { size = $3 }
+				$1 == "Links:" && $2 == 1 && $3 == "Blockcount:" { sectors += $4; packages++ }
+				END {
+					if (free == "" || reserved == "" || !size || !inodes || packages != 2)
+						exit 1
+					printf "%.0f %d\n", (free - reserved) * size + sectors * 512, inodes
+				}') || {
+		fatal "Cannot read extboot filesystem or kernel package allocation"
+		return 1
+	}
+	read -r available free_inodes <<< "$space"
+	if (( free_inodes < inodes )); then
+		fatal "Insufficient boot inodes: $free_inodes available, $inodes required"
+		return 1
+	fi
+	if [ "$available" -lt "$required" ]; then
+		fatal "Insufficient /boot space after moving kernel packages: $available bytes available, $required required"
+		return 1
+	fi
+}
+
+check_kernel_debs()
+{
+	local version arch name headers_version headers_arch
+	[[ -s $1 && -s $2 ]] || return 1
+	name=$(dpkg-deb -f "$1" Package) || return 1
+	[[ $name == "linux-image-$3" ]] || return 1
+	name=$(dpkg-deb -f "$2" Package) || return 1
+	[[ $name == "linux-headers-$3" ]] || return 1
+	version=$(dpkg-deb -f "$1" Version) || return 1
+	headers_version=$(dpkg-deb -f "$2" Version) || return 1
+	arch=$(dpkg-deb -f "$1" Architecture) || return 1
+	headers_arch=$(dpkg-deb -f "$2" Architecture) || return 1
+	[[ -n $version && $version == "$headers_version" && -n $arch && $arch == "$headers_arch" ]] || return 1
+	[[ $RK_KERNEL_ARCH != arm64 || $arch == arm64 ]]
 }
 
 do_build_extboot()
 {
-	local packaged_kernel=""
+	local packaged_kernel="" headers layout rootdev=/dev/mmcblk0p3 initrd_policy=optional
+	[[ -z $DRY_RUN ]] || { notice "Would stage and check extboot.img"; return 0; }
+	if [[ $RK_KERNEL_DTS_NAME == rk*-armsom-* ]]; then
+		layout=$(bash "$RK_DATA_DIR/armsom-init/boards.sh" layout "$RK_KERNEL_DTS_NAME") || return 1
+		read -r rootdev initrd_policy <<< "$layout"
+	fi
 	if [ "$RK_ROOTFS_SYSTEM" = ubuntu ] || [ "$RK_ROOTFS_SYSTEM" = debian ]; then
-		local packages=("$RK_SDK_DIR"/linux-image-"$(cat "$RK_SDK_DIR/kernel/include/config/kernel.release")"_*.deb)
-		[ "${#packages[@]}" = 1 ] && [ -f "${packages[0]}" ] || fatal "Expected exactly one kernel image DEB"
+		local release
+		release=$(cat "$RK_SDK_DIR/kernel/include/config/kernel.release") || return 1
+		[[ -n $release ]] || return 1
+		local packages=("$RK_SDK_DIR"/linux-image-"$release"_*.deb)
+		local header_packages=("$RK_SDK_DIR"/linux-headers-"$release"_*.deb)
+		if [[ ${#packages[@]} != 1 || ${#header_packages[@]} != 1 ]]; then
+			fatal "Expected a unique image and headers package for $release"
+			return 1
+		fi
 		packaged_kernel=${packages[0]}
-		local headers=${packaged_kernel/linux-image-/linux-headers-}
-		[ -f "$headers" ] || fatal "Matching kernel headers DEB missing"
-		[ "$(dpkg-deb -f "$headers" Version)" = "$(dpkg-deb -f "$packaged_kernel" Version)" ] || fatal "Kernel package versions differ"
+		headers=${header_packages[0]}
+		check_kernel_debs "$packaged_kernel" "$headers" "$release" || {
+			fatal "Missing or mismatched kernel image/headers for $release"
+			return 1
+		}
 	else
 		run_command $KMAKE "$RK_KERNEL_DTS_NAME.img"
 		run_command $KMAKE dtbs
@@ -120,14 +216,17 @@ do_build_extboot()
 
 	UENV_DIR=$RK_CHIP_FAMILY
 
-	rm -rf $EXTBOOT_DIR
+	local kernel_dir
+	kernel_dir=$(realpath -e "$RK_SDK_DIR/kernel") || return 1
+	[[ $kernel_dir == "$RK_SDK_DIR"/kernel-* || $kernel_dir == "$RK_SDK_DIR/kernel" ]] || return 1
+	rm -rf -- "$EXTBOOT_DIR"
 	mkdir -p "$EXTBOOT_DTB_DIR"
 	mkdir -p $EXTBOOT_DIR/{uEnv,kerneldeb,extlinux}
 
 	echo -e "label kernel-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tkernel /Image-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tdevicetreedir /" >> $EXTBOOT_DIR/extlinux/extlinux.conf
-	echo -e "\tappend  root=/dev/mmcblk0p3 earlyprintk console=ttyFIQ0 console=tty1 consoleblank=0 loglevel=7 rootwait rw rootfstype=ext4 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 switolb=1 coherent_pool=1m" >> $EXTBOOT_DIR/extlinux/extlinux.conf
+	echo -e "\tappend  root=$rootdev earlyprintk console=ttyFIQ0 console=tty1 consoleblank=0 loglevel=7 rootwait rw rootfstype=ext4 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 switolb=1 coherent_pool=1m" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 
 	if [ -n "$packaged_kernel" ]; then
 		# Use the package as the sole source of its kernel, DTBs and menus.
@@ -136,7 +235,10 @@ do_build_extboot()
 			fatal "Cannot extract boot files from $packaged_kernel"
 			return 1
 		}
-		[ -s "$EXTBOOT_DIR/Image-$KERNEL_VER" ] || fatal "Kernel DEB has no expected boot image"
+		if [[ ! -s $EXTBOOT_DIR/Image-$KERNEL_VER ]]; then
+			fatal "Kernel DEB has no expected boot image"
+			return 1
+		fi
 	else
 		cp "$RK_SDK_DIR/$RK_KERNEL_IMG" "$EXTBOOT_DIR/Image-$KERNEL_VER"
 		run_command $KMAKE dtbs_install "INSTALL_DTBS_PATH=$EXTBOOT_DTB_DIR"
@@ -159,7 +261,7 @@ do_build_extboot()
 		local board_menu="uEnv${RK_KERNEL_DTS_NAME#*-}.txt"
 		if [ -f "$EXTBOOT_DIR/uEnv/$board_menu" ]; then
 			ln -sfn "$board_menu" "$EXTBOOT_DIR/uEnv/uEnv.txt"
-		elif [ -f "$RK_SDK_DIR/$RK_KERNEL_DTS_DIR/uEnv/$UENV_DIR/$board_menu" ]; then
+		else
 			fatal "Missing board menu $board_menu in boot files for $RK_KERNEL_DTS_NAME"
 			return 1
 		fi
@@ -170,11 +272,20 @@ do_build_extboot()
 	fi
 	cp "$EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb" "$EXTBOOT_DIR/rk-kernel.dtb"
 
-	if [[ -e ${RK_SDK_DIR}/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER ]]; then
-		cp -v ${RK_SDK_DIR}/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER $EXTBOOT_DIR/initrd-$KERNEL_MAIN_VER
+	local initrd="$RK_SDK_DIR/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER"
+	if [[ $initrd_policy == required ]]; then
+		[[ -s $initrd ]] || { fatal "Missing required $initrd"; return 1; }
+		cp -- "$initrd" "$EXTBOOT_DIR/initrd-$KERNEL_MAIN_VER" || return 1
+		printf '\ninitrd_file=initrd-%s\ninitrd_required=1\n' "$KERNEL_MAIN_VER" >> "$EXTBOOT_DIR/uEnv/uEnv.txt"
+	elif [[ $initrd_policy == optional && -s $initrd ]]; then
+		# Preserve current optional payload and boot behavior. This is a legacy
+		# uImage, not a raw ramdisk to force into booti without board testing.
+		cp -- "$initrd" "$EXTBOOT_DIR/initrd-$KERNEL_MAIN_VER" || return 1
 	fi
 
-	if [[ -e $EXTBOOT_DIR/boot.cmd ]]; then
+	# Keep the DEB's script byte-identical. Repacking it changes the
+	# mkimage timestamp and CRC even if boot.cmd has not changed.
+	if [[ -e $EXTBOOT_DIR/boot.cmd && ( -z $packaged_kernel || ! -s $EXTBOOT_DIR/boot.scr ) ]]; then
 		mkimage -T script -C none -d $EXTBOOT_DIR/boot.cmd $EXTBOOT_DIR/boot.scr
 	fi
 
@@ -182,19 +293,46 @@ do_build_extboot()
 		cp "$RK_SDK_DIR/kernel/.config" "$EXTBOOT_DIR/config-$KERNEL_VER"
 		cp "$RK_SDK_DIR/kernel/System.map" "$EXTBOOT_DIR/System.map-$KERNEL_VER"
 	fi
-	cp ${RK_SDK_DIR}/kernel/logo_kernel.bmp $EXTBOOT_DIR/
-	cp ${RK_SDK_DIR}/kernel/logo.bmp $EXTBOOT_DIR/
-
-	if [ $RK_ROOTFS_SYSTEM == "ubuntu" ] || [ $RK_ROOTFS_SYSTEM == "debian" ]; then
-		cp ${RK_SDK_DIR}/linux-headers-"$KERNEL_VER"_"$KERNEL_VER"-*.deb $EXTBOOT_DIR/kerneldeb
-		cp ${RK_SDK_DIR}/linux-image-"$KERNEL_VER"_"$KERNEL_VER"-*.deb $EXTBOOT_DIR/kerneldeb
+	local largest="" mkfs_opts=()
+	if extboot_uses_sdk_init; then
+		mkfs_opts=(-m 1)
+		largest=$(set -o pipefail; find "$EXTBOOT_DIR" -type f -printf '%s\n' |
+			awk '$1 > max { max = $1 } END { if (!max) exit 1; print max }') || return 1
 	fi
 
-	rm -rf $EXTBOOT_IMG && truncate -s 128M $EXTBOOT_IMG
-	fakeroot mkfs.ext2 -F -L "boot" -d $EXTBOOT_DIR $EXTBOOT_IMG
+	# Link only the staged copies. Keep both filenames for U-Boot.
+	cp "$RK_SDK_DIR/kernel/logo_kernel.bmp" "$EXTBOOT_DIR/" || return 1
+	if [ -n "$largest" ] && cmp -s "$RK_SDK_DIR/kernel/logo.bmp" "$EXTBOOT_DIR/logo_kernel.bmp"; then
+		ln -f "$EXTBOOT_DIR/logo_kernel.bmp" "$EXTBOOT_DIR/logo.bmp" || return 1
+	else
+		cp "$RK_SDK_DIR/kernel/logo.bmp" "$EXTBOOT_DIR/" || return 1
+	fi
+
+	if [ -n "$packaged_kernel" ]; then
+		cp -- "$packaged_kernel" "$headers" "$EXTBOOT_DIR/kerneldeb/" || return 1
+		if extboot_uses_sdk_init; then
+			(
+				. "$RK_DATA_DIR/armsom-init/first-boot-match.sh" || exit 1
+				first_boot_pair_digest "$EXTBOOT_DIR/kerneldeb"
+			) > "$EXTBOOT_DIR/kerneldeb/armsom.sha256" || return 1
+		fi
+	fi
+
+	# Only publish a boot image that passed the first-boot space check.
+	(
+		tmp=$(mktemp "$EXTBOOT_IMG.tmp.XXXXXX") || exit 1
+		trap 'rm -f -- "$tmp"' EXIT
+		truncate -s 128M "$tmp" || exit 1
+		fakeroot mkfs.ext2 -F -L boot "${mkfs_opts[@]}" -d "$EXTBOOT_DIR" "$tmp" || exit 1
+		if [ -n "$largest" ]; then
+			check_extboot_space "$tmp" "$largest" "$packaged_kernel" "$headers" || exit 1
+		fi
+		chmod 0644 "$tmp" && mv -fT -- "$tmp" "$EXTBOOT_IMG"
+	) || return 1
 
 	run_command ln -rsf "$RK_SDK_DIR/kernel/extboot.img" \
-		"$RK_FIRMWARE_DIR/boot.img"
+		"$RK_FIRMWARE_DIR/boot.img" || return 1
+	bash "$RK_SCRIPTS_DIR/armsom-artifacts" record kernel
 }
 
 do_build()
@@ -473,7 +611,7 @@ EOF
 usage_hook()
 {
 	for k in $KERNELS; do
-		usage_oneline "$k[:dry-run]" "build kernel ${k#kernel-}"
+		usage_oneline "${k}[:dry-run]" "build kernel ${k#kernel-}"
 	done
 
 	usage_oneline "kernel[:dry-run]" "build kernel"
@@ -491,13 +629,15 @@ usage_hook()
 
 clean_hook()
 {
-	[ ! -d kernel ] || make -C kernel distclean
+	local dir
+	dir=$(realpath -e "$RK_SDK_DIR/kernel") || return 1
+	[[ -n $RK_SDK_DIR && $PWD == "$RK_SDK_DIR" && ( $dir == "$RK_SDK_DIR"/kernel-* || $dir == "$RK_SDK_DIR/kernel" ) ]] || return 1
+	make -C "$dir" distclean
 
-	rm -f $RK_SDK_DIR/{linux-*.buildinfo,linux-*.changes}
-	rm -f $RK_SDK_DIR/{linux-headers-*.deb,linux-image-*.deb,linux-libc-dev*.deb}
-	rm -rf $RK_SDK_DIR/kernel/{extboot.img,extboot}
-
-	rm -rf  $KERNEL_DIR/linux-*.deb
+	rm -f -- "$RK_SDK_DIR"/{linux-*.buildinfo,linux-*.changes}
+	rm -f -- "$RK_SDK_DIR"/{linux-headers-*.deb,linux-image-*.deb,linux-libc-dev*.deb}
+	rm -rf -- "$dir/extboot.img" "$dir/extboot"
+	rm -f -- "$dir"/linux-*.deb
 	rm -rf "$RK_OUTDIR/recovery-*"
 	rm -f "$RK_FIRMWARE_DIR/linux-headers.tar"
 	rm -rf "$RK_FIRMWARE_DIR/boot.img"
@@ -509,8 +649,9 @@ init_hook()
 	load_config RK_KERNEL_CFG
 	check_config RK_KERNEL_CFG &>/dev/null || return 0
 
-	local KERNEL_LAST="$(cat "$RK_OUTDIR/.kernel" 2>/dev/null || true)"
-	local KERNEL_CURRENT="$(kernel_version)"
+	local KERNEL_LAST KERNEL_CURRENT
+	KERNEL_LAST=$(cat "$RK_OUTDIR/.kernel" 2>/dev/null || true)
+	KERNEL_CURRENT=$(kernel_version) || return 1
 
 	load_config RK_KERNEL_PREFERRED
 
@@ -548,8 +689,11 @@ init_hook()
 		exit 1
 	fi
 
-	rm -rf kernel
-	ln -rsf $KERNEL_DIR kernel
+	[[ $KERNEL_DIR =~ ^kernel-[a-zA-Z0-9._-]+$ && ( ! -e kernel || -L kernel ) ]] || {
+		error "Refusing to replace an existing kernel directory"
+		return 1
+	}
+	ln -rsfT -- "$KERNEL_DIR" kernel
 }
 
 PRE_BUILD_CMDS="kernel-config kconfig kernel-make kmake"
@@ -577,21 +721,21 @@ pre_build_hook()
 			if [ ! -r kernel/.config ]; then
 				make_kernel_config
 			fi
-			run_command $KMAKE $@
+			run_command $KMAKE "$@"
 			;;
 		kernel-config | kconfig)
-			do_build $@
+			do_build "$@"
 			;;
 	esac
 
 	if [ -z "$DRY_RUN" ]; then
-		finish_build $@
+		finish_build "$@"
 	fi
 }
 
 pre_build_hook_dry()
 {
-	DRY_RUN=1 pre_build_hook $@
+	DRY_RUN=1 pre_build_hook "$@"
 }
 
 BUILD_CMDS="$KERNELS kernel recovery-kernel kernel-modules modules kerneldeb extboot"
@@ -605,14 +749,14 @@ build_hook()
 	echo
 
 	case "$1" in
-		recovery-kernel) build_recovery_kernel $@ ;;
+		recovery-kernel) build_recovery_kernel "$@" ;;
 		kernel-*)
 			if [ "$RK_KERNEL_VERSION" != "${1#kernel-}" ] &&
 				echo $KERNELS | grep -wq "$1"; then
 				warning "Kernel version ${1#kernel-} ignored"
 			fi
 			;&
-		*) do_build $@ ;;
+		*) do_build "$@" ;;
 	esac
 
 	finish_build build_$1
@@ -620,7 +764,7 @@ build_hook()
 
 build_hook_dry()
 {
-	DRY_RUN=1 build_hook $@
+	bash "$RK_SCRIPTS_DIR/armsom-plan" "$1:dry-run"
 }
 
 POST_BUILD_CMDS="linux-headers"
@@ -661,14 +805,14 @@ post_build_hook()
 
 post_build_hook_dry()
 {
-	DRY_RUN=1 post_build_hook $@
+	DRY_RUN=1 post_build_hook "$@"
 }
 
 source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
 case "${1:-kernel}" in
 	kernel-config | kconfig | kernel-make | kmake) pre_build_hook "$@" ;;
-	kernel* | recovery-kernel | kernel-modules | modules  | kerneldeb | extboot)
+	kernel* | recovery-kernel | modules | extboot)
 		init_hook "$@"
 		build_hook "${@:-kernel}"
 		;;

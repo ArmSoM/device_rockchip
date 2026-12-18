@@ -58,9 +58,14 @@ build_uboot()
 		return 0
 	fi
 
-	LOADER="$(echo u-boot/*_loader_*.bin | head -1)"
+	local -a loaders=(u-boot/*_loader_*.bin)
+	if [[ ${#loaders[@]} != 1 || ! -s ${loaders[0]} ]]; then
+		error "Expected one nonempty U-Boot loader, got: ${loaders[*]}"
+		return 1
+	fi
+	local LOADER=${loaders[0]}
 	if [ "$RK_SECUREBOOT_AVB" ]; then
-	       "$RK_SCRIPTS_DIR/mk-security.sh" sign loader $LOADER \
+	       "$RK_SCRIPTS_DIR/mk-security.sh" sign loader "$LOADER" \
 				"$RK_FIRMWARE_DIR"/MiniLoaderAll.bin
 	       "$RK_SCRIPTS_DIR/mk-security.sh" sign uboot u-boot/uboot.img \
 				"$RK_FIRMWARE_DIR"/uboot.img
@@ -121,15 +126,16 @@ build_hook()
 	build_uboot
 
 	if [ -z "$DRY_RUN" ]; then
+		bash "$RK_SCRIPTS_DIR/armsom-artifacts" record loader
 		finish_build build_uboot
 	fi
 }
 
 build_hook_dry()
 {
-	DRY_RUN=1 build_hook $@
+	DRY_RUN=1 build_hook "$@"
 }
 
 source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
-build_hook $@
+build_hook "$@"

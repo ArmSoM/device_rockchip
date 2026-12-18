@@ -49,7 +49,7 @@ gen_package_file()
 }
 
 do_build_updateimg()
-{
+(
 	check_config RK_UPDATE || false
 
 	TYPE="update${1:+-$1}"
@@ -62,10 +62,12 @@ do_build_updateimg()
 		*) PKG_FILE="$RK_PACKAGE_FILE" ;;
 	esac
 
-	# Make sure that the basic firmwares are ready
+	# An update-only invocation must never silently reuse a previous board.
+	# If the basic firmware has not been assembled, let its normal stage link it.
+
 	if [ ! -r "$RK_FIRMWARE_DIR/parameter.txt" ]; then
 		notice "Basic firmwares are not ready, building it..."
-		RK_UPDATE= "$RK_SCRIPTS_DIR/mk-firmware.sh"
+		RK_UPDATE="" "$RK_SCRIPTS_DIR/mk-firmware.sh"
 	fi
 
 	# Make sure that the loader is ready
@@ -83,9 +85,13 @@ do_build_updateimg()
 		warning "RK_AB_UPDATE enabled, without having A/B partitions!"
 	fi
 
-	rm -rf "$TARGET" "$OUT_DIR"
+	bash "$RK_SCRIPTS_DIR/armsom-artifacts" verify
+	[[ $OUT_DIR == "$RK_SDK_DIR/output/"* && ! -L $OUT_DIR && ! -L $IMAGE_DIR ]] || exit 1
 	mkdir -p "$IMAGE_DIR"
-	cd "$IMAGE_DIR"
+	local stage
+	stage=$(mktemp -d "$OUT_DIR/.pack.XXXXXX")
+	trap 'rm -rf -- "$stage"' EXIT
+	cd "$stage"
 
 	# Prepare images
 	ln -rsf "$RK_FIRMWARE_DIR"/* .
@@ -118,9 +124,19 @@ do_build_updateimg()
 		update.raw.img update.img -os_type:androidos \
 		${RK_UPDATE_STORAGE:+-storage:$RK_UPDATE_STORAGE}
 
+	[[ -s update.img && ! -L update.img ]] || exit 1
+	# Staging and Image are siblings, so relative symlinks remain valid.
+	for file in *; do
+		[[ $file == update.img ]] || mv -fT -- "$file" "$IMAGE_DIR/$file"
+	done
+	mv -fT -- update.img "$IMAGE_DIR/update.img"
 	ln -rsf "$IMAGE_DIR/package-file" "$OUT_DIR"
 	ln -rsf "$IMAGE_DIR/update.img" "$OUT_DIR"
 	ln -rsf "$IMAGE_DIR/update.img" "$TARGET"
+
+	if [[ $TYPE == update ]]; then
+		bash "$RK_SCRIPTS_DIR/armsom-artifacts" record update
+	fi
 
 	if echo "$TYPE" | grep -wq "ab"; then
 		ln -sf "$(basename "$TARGET")" \
@@ -132,7 +148,7 @@ do_build_updateimg()
 		*) EDIT_CMD="edit-package-file" ;;
 	esac
 	notice "\nRun 'make $EDIT_CMD' if you want to change the package-file.\n"
-}
+)
 
 build_updateimg()
 {
@@ -223,7 +239,7 @@ pre_build_hook()
 	fi
 	eval ${EDITOR:-vi} "$PKG_FILE"
 
-	finish_build $@
+	finish_build "$@"
 }
 
 POST_BUILD_CMDS="updateimg ota-updateimg"
@@ -240,8 +256,8 @@ source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
 case "$@" in
 	edit-*package-file)
-		init_hook $@
-		pre_build_hook $@
+		init_hook "$@"
+		pre_build_hook "$@"
 		;;
-	*) post_build_hook ${@:-updateimg} ;;
+	*) post_build_hook "${@:-updateimg}" ;;
 esac

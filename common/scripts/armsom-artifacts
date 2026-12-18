@@ -1,0 +1,85 @@
+#!/bin/bash
+# Stamps are written by the stage producing each image, never inferred from
+# stale output links by a later invocation of "firmware" or "updateimg".
+set -euo pipefail
+[[ ${RK_KERNEL_EXTBOOT:-} == y && ${RK_KERNEL_DTS_NAME:-} == rk*-armsom-* ]] || exit 0
+case ${RK_ROOTFS_SYSTEM:-}/${RK_DEBIAN_NUMBER:-}/${RK_UBUNTU_NUMBER:-} in
+	debian/debian12/*|ubuntu/*/ubuntu22.04) ;;
+	*) exit 0 ;;
+esac
+
+dir=${RK_FIRMWARE_DIR:?}
+stamps=$dir/.armsom
+chip=${RK_CHIP_DIR:?}
+parameter=$chip/${RK_PARAMETER:?}
+package=$chip/${RK_PACKAGE_FILE:?}
+fail() { echo "ArmSoM firmware: $*" >&2; exit 1; }
+[[ -d $dir && ! -L $dir && ! -L $stamps ]] || fail "unsafe output directory $dir"
+
+identity() {
+	printf '%s\n' "target=$RK_KERNEL_DTS_NAME" "platform=$RK_CHIP_FAMILY" \
+		"kernel=$RK_KERNEL_CFG" "loader=$RK_UBOOT_CFG" \
+		"rootfs=$RK_ROOTFS_SYSTEM/${RK_DEBIAN_NUMBER:-}/${RK_UBUNTU_NUMBER:-}/$RK_ROOTFS_TARGET/${RK_ROOTFS_DEBUG:-}"
+	sha256sum -- "$parameter" "$package"
+}
+
+describe() {
+	local file
+	local -a images
+	case $1 in
+		loader) images=(MiniLoaderAll.bin uboot.img) ;;
+		kernel) images=(boot.img) ;;
+		rootfs) images=(rootfs.img) ;;
+		update) images=(update.img) ;;
+		*) fail "unknown stage $1" ;;
+	esac
+	identity
+	for file in "${images[@]}"; do
+		[[ -s $dir/$file && -f $dir/$file ]] || fail "missing $file"
+		(cd "$dir" && sha256sum -- "$file")
+	done
+	if [[ $1 == update ]]; then
+		(cd "$stamps" && sha256sum -- loader kernel rootfs)
+	fi
+}
+
+verify() {
+	local stage
+	for stage in "$@"; do
+		[[ -s $stamps/$stage ]] || fail "no $stage manifest, run ./build.sh $stage or ./build.sh all"
+		describe "$stage" | cmp -s - "$stamps/$stage" ||
+			fail "target or content changed, rebuild $stage for $RK_KERNEL_DTS_NAME"
+	done
+}
+
+check_sizes() {
+	local name start bytes sectors
+	cmp -s "$parameter" "$dir/parameter.txt" || fail "parameter.txt differs from $parameter"
+	for name in uboot boot rootfs; do
+		start=$(sed -nE "s/^CMDLINE:.*[:,](0x[0-9a-fA-F]+|-)@0x[0-9a-fA-F]+\\($name(:[^)]*)?\\).*/\\1/p" "$parameter")
+		[[ $name == rootfs && $start == - ]] && continue
+		[[ $start =~ ^0x[0-9A-Fa-f]+$ ]] || fail "cannot determine $name size"
+		sectors=$((start))
+		bytes=$(stat -Lc %s -- "$dir/$name.img")
+		(( bytes <= sectors * 512 )) || fail "$name.img exceeds its partition by $((bytes - sectors * 512)) bytes"
+		if [[ $name == boot && $sectors != 262144 ]]; then
+			fail "expected a 128 MiB boot partition"
+		fi
+	done
+}
+
+case "$1" in
+	record)
+		mkdir -p "$stamps"
+		tmp=$(mktemp "$stamps/.new.XXXXXX")
+		trap 'rm -f -- "$tmp"' EXIT
+		describe "$2" > "$tmp"
+		mv -fT -- "$tmp" "$stamps/$2" ;;
+	verify)
+		check_sizes
+		verify loader kernel rootfs
+		if [[ ${2:-} == release && -n ${RK_UPDATE:-} ]]; then
+			verify update
+		fi ;;
+	*) fail "usage: $0 record STAGE | verify [release]" ;;
+esac

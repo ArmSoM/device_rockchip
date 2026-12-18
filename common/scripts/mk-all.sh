@@ -10,7 +10,9 @@ build_all()
 	message "          Start building all images"
 	message "=========================================="
 
-	rm -rf "$RK_FIRMWARE_DIR"
+	[[ $RK_FIRMWARE_DIR == "$RK_SDK_DIR/output/firmware" && ! -L $RK_FIRMWARE_DIR ]] || return 1
+	# The last good update stays in output/update/Image until atomically replaced.
+	rm -rf -- "$RK_FIRMWARE_DIR"
 	mkdir -p "$RK_FIRMWARE_DIR"
 
 	"$RK_SCRIPTS_DIR/check-security.sh" keys
@@ -37,6 +39,14 @@ build_release()
 	message "=========================================="
 
 	shift
+	bash "$RK_SCRIPTS_DIR/armsom-artifacts" verify release
+	local component
+	for component in "$1" "$2"; do
+		[[ -z $component || ( $component =~ ^[a-zA-Z0-9._+-]+$ && $component != . && $component != .. ) ]] || {
+			error "Invalid release path component: $component"
+			return 1
+		}
+	done
 	RELEASE_BASE_DIR="$RK_OUTDIR/releases/${1:+$1/}${2:-$BOARD}"
 	case "$(readlink "$RK_OUTDIR/rootfs")" in
 		buildroot) RELEASE_DIR="$RELEASE_BASE_DIR/BUILDROOT" ;;
@@ -89,11 +99,12 @@ build_release()
 	fi
 
 	message "Saving configs..."
-	cp -v "$RK_FINAL_ENV" "$RK_CONFIG" "$RK_DEFCONFIG_LINK" "$RELEASE_DIR/"
+	# Export a reproducible selection, not the caller's environment or past sessions.
+	cp -v "$RK_CONFIG" "$RK_DEFCONFIG_LINK" "$RELEASE_DIR/"
 	ln -vsf .config "$RELEASE_DIR/build_info"
-
-	message "Saving build logs..."
-	cp -rvp "$RK_LOG_BASE_DIR/" "$RELEASE_DIR/"
+	grep -E '^RK_(DEFCONFIG|CHIP|CHIP_FAMILY|KERNEL_CFG|KERNEL_DTS_NAME|KERNEL_VERSION|ROOTFS_SYSTEM|ROOTFS_TARGET|ROOTFS_DEBUG|PARAMETER|UBOOT_CFG)=' \
+		"$RK_FINAL_ENV" > "$RELEASE_DIR/final.env"
+	printf '%s\n' "$RK_SESSION" > "$RELEASE_DIR/build-session"
 
 	rm -rf "$RK_OUTDIR/release"
 	ln -vsf "$RELEASE_DIR" "$RK_OUTDIR/release"
@@ -108,7 +119,7 @@ build_all_release()
 	message "=========================================="
 
 	build_all
-	build_release $@
+	build_release "$@"
 
 	finish_build
 }
@@ -134,21 +145,21 @@ build_hook()
 {
 	case "$1" in
 		all) build_all ;;
-		all-release) build_all_release $@ ;;
+		all-release) build_all_release "$@" ;;
 	esac
 }
 
 POST_BUILD_CMDS="release"
 post_build_hook()
 {
-	build_release $@
+	build_release "$@"
 }
 
 source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
 case "${1:-all-release}" in
 	all) build_all ;;
-	all-release) build_all_release $@ ;;
-	release) build_release $@ ;;
+	all-release) build_all_release "$@" ;;
+	release) build_release "$@" ;;
 	*) usage ;;
 esac

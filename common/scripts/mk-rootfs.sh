@@ -53,7 +53,7 @@ build_buildroot()
 		fi
 	fi
 
-	finish_build build_buildroot $@
+	finish_build build_buildroot "$@"
 }
 
 gen_yocto_conf()
@@ -200,7 +200,7 @@ build_yocto()
 		warning "Building without post-rootfs stage!"
 	fi
 
-	finish_build build_yocto $@
+	finish_build build_yocto "$@"
 }
 
 # Use the userspace SoC independently of the selected board/defconfig name.
@@ -299,10 +299,15 @@ rootfs_cache_matches()
 {
 	local image=$1 distro=$2 file
 	[ -f "$image" ] || return 1
-	[ "$RK_ROOTFS_IMAGE" = "$standard_image" ] || return 0
+	if [ "$RK_ROOTFS_IMAGE" != "$standard_image" ]; then
+		# An explicitly supplied image is never a match for a generic fallback.
+		[ "$image" = "$RK_ROOTFS_IMAGE" ] || return 1
+		warning "Using explicit rootfs $image; skipping SDK cache checks" >&2
+		return 0
+	fi
 
 	case "$distro" in
-		debian11|debian12|ubuntu22.04|ubuntu24.04)
+		debian11|ubuntu24.04)
 			file=usr/bin/wifibt-init.sh
 			cmp -s "overlay/$file" <(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
 			;;
@@ -310,7 +315,25 @@ rootfs_cache_matches()
 
 	case "$distro" in
 		ubuntu22.04|debian12)
+			local key stored
+			key=$(bash "$RK_DATA_DIR/armsom-init/rootfs-key.sh" "$ROOTFS_SOC" "$ARCH" \
+				"$RK_ROOTFS_TARGET" "${RK_ROOTFS_DEBUG:-release}") || return 1
+			stored=$(debugfs -R 'cat /usr/share/armsom/rootfs.sha256' "$image" 2>/dev/null) || return 1
+			[[ -n $key && $stored == "$key" ]] || return 1
+			for file in etc/init.d/boot_init.sh usr/lib/armsom/first-boot-common.sh \
+				usr/lib/armsom/first-boot-match.sh \
+				usr/lib/armsom/rockchip.sh usr/lib/systemd/system/rockchip.service usr/bin/wifibt-init.sh; do
+				cmp -s "$RK_DATA_DIR/armsom-init/${file##*/}" \
+					<(debugfs -R "cat /$file" "$image" 2>/dev/null) || return 1
+			done
 			rkaiq_cache_matches "$image" || return 1
+			case "$RK_ROOTFS_TARGET" in
+				gnome|gnome-full)
+					file=90_armsom-power.gschema.override
+					cmp -s "../device/rockchip/common/data/armsom-gnome/$file" \
+						<(debugfs -R "cat /usr/share/glib-2.0/schemas/$file" "$image" 2>/dev/null) || return 1
+					;;
+			esac
 			file=etc/profile.d/gst.sh
 			[ -s "overlay/$file" ] || return 1
 			cmp -s <(sed -z 's/\r\n/\n/g' "overlay/$file") \
@@ -368,7 +391,8 @@ build_debian()
 
 	IMAGE_DIR="${1:-$RK_OUTDIR/debian}"
 	ARCH=${RK_DEBIAN_ARCH:-armhf}
-	local ROOTFS_SOC="$(rootfs_soc)"
+	local ROOTFS_SOC
+	ROOTFS_SOC=$(rootfs_soc) || return 1
 	local RK_ROOTFS_IMAGE="$RK_ROOTFS_IMAGE"
 
 	# Also handle existing .config files with the old default image name.
@@ -410,7 +434,8 @@ build_debian()
 	else
 	# building iamge
 		notice "Building $RK_ROOTFS_IMAGE"
-			if [ ! -f linaro-$RK_DEBIAN_VERSION-$RK_ROOTFS_TARGET-$ARCH-alip-*.tar.gz ]; then
+			local -a bases=(linaro-"$RK_DEBIAN_VERSION"-"$RK_ROOTFS_TARGET"-"$ARCH"-alip-*.tar.gz)
+			if [[ ! -f ${bases[0]} ]]; then
 				notice "build linaro-$RK_DEBIAN_VERSION-$RK_ROOTFS_TARGET-$ARCH-alip-*.tar.gz"
 				RELEASE=$RK_DEBIAN_VERSION TARGET=$RK_ROOTFS_TARGET ARCH=$ARCH \
 					./mk-base-debian.sh
@@ -421,7 +446,7 @@ build_debian()
 		ln -rsf "$PWD/$RK_ROOTFS_IMAGE" "$IMAGE_DIR/rootfs.ext4"
 	fi
 
-	finish_build build_debian $@
+	finish_build build_debian "$@"
 }
 
 build_ubuntu()
@@ -430,7 +455,8 @@ build_ubuntu()
 
 	IMAGE_DIR="${1:-$RK_OUTDIR/ubuntu}"
 	ARCH=${RK_UBUNTU_ARCH:-armhf}
-	local ROOTFS_SOC="$(rootfs_soc)"
+	local ROOTFS_SOC
+	ROOTFS_SOC=$(rootfs_soc) || return 1
 	local RK_ROOTFS_IMAGE="$RK_ROOTFS_IMAGE"
 
 	# Also handle existing .config files with the old default image name.
@@ -462,7 +488,8 @@ build_ubuntu()
 	else
 	# building iamge
 		notice "No $RK_ROOTFS_IMAGE, Run Make Ubuntu Scripts"
-			if [ ! -f ubuntu-base-$RK_ROOTFS_TARGET-$ARCH-*.tar.gz ]; then
+			local -a bases=(ubuntu-base-"$RK_ROOTFS_TARGET"-"$ARCH"-*.tar.gz)
+			if [[ ! -f ${bases[0]} ]]; then
 				notice "build ubuntu-base-$RK_ROOTFS_TARGET-$ARCH-*.tar.gz"
 				TARGET=$RK_ROOTFS_TARGET ARCH=$ARCH ./mk-base-ubuntu.sh
 			fi
@@ -472,7 +499,7 @@ build_ubuntu()
 		ln -rsf "$PWD/$RK_ROOTFS_IMAGE" "$IMAGE_DIR/rootfs.ext4"
 	fi
 
-	finish_build build_ubuntu $@
+	finish_build build_ubuntu "$@"
 }
 
 
@@ -554,8 +581,8 @@ pre_build_hook()
 
 			shift
 			"$RK_SCRIPTS_DIR/mk-buildroot.sh" \
-				$RK_BUILDROOT_CFG make $@
-			finish_build buildroot-make $@
+				$RK_BUILDROOT_CFG make "$@"
+			finish_build buildroot-make "$@"
 			;;
 		buildroot-config | bconfig)
 			BUILDROOT_BOARD="${2:-"$RK_BUILDROOT_CFG"}"
@@ -569,7 +596,7 @@ pre_build_hook()
 				"$BUILDROOT_BOARD" "$TEMP_DIR"
 			rm -rf "$TEMP_DIR"
 
-			finish_build $@
+			finish_build "$@"
 			;;
 	esac
 }
@@ -637,7 +664,8 @@ build_hook()
 		ln -rsf "$IMAGE_DIR/$ROOTFS_IMG" "$RK_FIRMWARE_DIR/rootfs.img"
 	fi
 
-	finish_build build_rootfs $@
+	bash "$RK_SCRIPTS_DIR/armsom-artifacts" record rootfs
+	finish_build build_rootfs "$@"
 }
 
 POST_BUILD_CMDS="buildroot-sdk bsdk"
@@ -654,14 +682,14 @@ post_build_hook()
 
 	message "Generated buildroot SDK tarball at: $BUILDROOT_SDK_TARBALL"
 
-	finish_build $@
+	finish_build "$@"
 }
 
 source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
 case "${1:-rootfs}" in
-	buildroot-config | bconfig | buildroot-make | bmake) pre_build_hook $@ ;;
-	buildroot-sdk | bsdk) post_build_hook $@ ;;
-	buildroot | debian | ubuntu | yocto) init_hook $@ ;&
-	*) build_hook $@ ;;
+	buildroot-config | bconfig | buildroot-make | bmake) pre_build_hook "$@" ;;
+	buildroot-sdk | bsdk) post_build_hook "$@" ;;
+	buildroot | debian | ubuntu | yocto) init_hook "$@" ;&
+	*) build_hook "$@" ;;
 esac

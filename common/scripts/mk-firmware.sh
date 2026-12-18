@@ -41,8 +41,8 @@ build_firmware()
 			echo -n "($(readlink -f "$f"))"
 		fi
 
-		FILE_SIZE=$(ls -lLh $f | xargs | cut -d' ' -f 5)
-		echo ": $FILE_SIZE"
+		FILE_SIZE=$(stat -Lc %s -- "$f")
+		echo ": $FILE_SIZE bytes"
 
 		echo "$NAME" | grep -q ".img$" || continue
 
@@ -57,14 +57,18 @@ build_firmware()
 
 		[ ! "$PART_SIZE_KB" -eq 0 ] || continue
 
-		FILE_SIZE_KB="$(( $(stat -Lc "%s" "$f") / 1024 ))"
+		FILE_SIZE_KB="$(( ($(stat -Lc "%s" "$f") + 1023) / 1024 ))"
 		if [ "$PART_SIZE_KB" -lt "$FILE_SIZE_KB" ]; then
 			error "error: $NAME's size exceed parameter's $PART_NAME partition size limit!"
 			return 1
 		fi
 	done
 
-	[ -z "$RK_UPDATE" ] || "$RK_SCRIPTS_DIR/mk-updateimg.sh"
+	if [ -n "$RK_UPDATE" ]; then
+		"$RK_SCRIPTS_DIR/mk-updateimg.sh"
+	else
+		bash "$RK_SCRIPTS_DIR/armsom-artifacts" verify
+	fi
 
 	message "Images under $RK_FIRMWARE_DIR/ are ready!"
 
@@ -95,4 +99,4 @@ post_build_hook()
 
 source "${RK_BUILD_HELPER:-$(dirname "$(realpath "$0")")/build-helper}"
 
-post_build_hook $@
+post_build_hook "$@"
