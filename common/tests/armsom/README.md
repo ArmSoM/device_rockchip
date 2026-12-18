@@ -1,5 +1,7 @@
 # ArmSoM Linux SDK 检查与新增板型
 
+[English](README.en.md)
+
 保持原有 `./build.sh chip` 选择和后续编译命令。以下检查在 SDK 根目录执行，不调用编译器，不挂载设备，也不生成固件。
 
 ```sh

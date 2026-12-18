@@ -1,0 +1,68 @@
+# Checking the ArmSoM Linux SDK and adding boards
+
+[简体中文](README.md)
+
+Select your target with `./build.sh chip` and use the usual build commands. Run the following checks from the SDK root. They do not invoke a compiler, mount devices, or generate firmware.
+
+```sh
+bash device/rockchip/common/tests/armsom/sdk-check.sh
+bash device/rockchip/common/data/armsom-init/boards.sh list
+./build.sh kernel:dry-run
+```
+
+The first command runs the offline checks. The second lists the boards the SDK detects. The third previews the kernel build for the selected target.
+
+## Adding a board
+
+### Carrier board for a supported SoC
+
+Use a supported board on the same platform as a reference. Add the DTS, a DTB target in the kernel Makefile, the platform's uEnv file, and any defconfig the build needs.
+
+Name the DTS `rk<soc>-armsom-<board>.dts`. In the root node's first `compatible` string, the part after the vendor prefix and comma must match the filename without `.dts`. Different boards can use different vendor prefixes. The SDK discovers carrier variants from the DTB list even when they share a defconfig with the base board.
+
+### New SoC
+
+Verify DDR initialization, the loader, U-Boot, Kconfig, the kernel, storage, and userspace dependencies. Record the verified SoC aliases, boot layout, extlinux root partition, initrd policy, GPU, ISP, and APT sources in [platforms.tsv](../../data/armsom-init/platforms.tsv).
+
+Only extboot layouts with boot and rootfs on the same device have been validated. For other boot media or partition layouts, extend the checks first. Verify the parameters on the new SoC before reusing settings from a related chip.
+
+## Building and reusing images
+
+Update the platform and distribution repositories together. Run one full build using the usual workflow after switching to the new scripts.
+
+- **Shared files.** Debian 12 and Ubuntu 22.04 install their startup files from [armsom-init](../../data/armsom-init) and use the image helpers in [armsom-rootfs](../../data/armsom-rootfs).
+- **Rootfs cache.** The cache key covers the distribution, architecture, platform, desktop, debug setting, scripts, packages, overlays, and base archive. The first update invalidates older standard caches. This policy excludes explicitly supplied third-party images.
+- **Packaging an existing build.** The SDK checks each stage's target and content digests in `output/firmware/.armsom`. If a check fails, rebuild the indicated stage. Do not edit the digests manually.
+
+## Boot partition and kernel upgrades
+
+The 128 MiB extboot filesystem reserves 1% of its blocks. New kernel packages with ArmSoM boot menus store the symbol table in `/usr/lib/linux-image-<release>/System.map` and link to it from the original path.
+
+Continue to install upgrades with `dpkg -i linux-*.deb`. The package scripts check the target partition, free space, available inodes, and package conflicts before unpacking. If space runs low, back up the boot files and verify the partition layout before removing anything. Never clear the boot partition automatically. Check the kernel image and headers separately because their installation states can differ.
+
+The generic initrd uses the legacy U-Boot image format and remains optional by default. U-Boot checks the environment, locates the rootfs partition, and verifies that it can load the kernel and DTB. Test booting with the generic initrd on the target board before making it mandatory.
+
+## First boot and reboot decisions
+
+Standard Debian 12 and Ubuntu 22.04 images initialize automatically on first boot. Deploy both boot and rootfs from the full build. Replacing only one partition or installing only a kernel package leaves older startup files in place.
+
+1. **Check the packages.** The image build records separate SHA-256 digests for the kernel image and headers packages. On first boot, the system verifies the packages on the boot partition, then checks the rootfs installation records, dpkg state, modules, and headers. If everything matches, it skips reinstallation. If an older rootfs contains a different kernel, the installer uses the existing backup and recovery procedure.
+2. **Decide whether to reboot.** Startup continues when the running kernel version and full build information, boot entry, board identity, device tree, and default menu all match. Replacing an identical DTB copy with a symlink does not trigger a reboot. Userspace initialization alone does not require a reboot on standard extboot systems.
+3. **Verify the next boot.** If the system reinstalls the kernel or cannot verify the active boot configuration, it requests one reboot after initialization succeeds. A custom uEnv, enabled overlays, or an alternate boot entry can trigger this path. A pending marker from the previous boot prompts verification before another reboot request. If package verification or a required step fails, the system preserves recovery data and leaves initialization incomplete.
+
+Read `/var/log/armsom-first-boot.log` or run `journalctl -u rockchip.service -b`. The `Startup action` field records the decision for this boot.
+
+| Action | Meaning |
+| --- | --- |
+| `finalize` | The current boot passed verification. Finish initialization and continue startup. |
+| `reboot` | Request one reboot after initialization. |
+| `confirm` | Verify the result of the previous first-boot run. |
+| `continue` | No first-boot request is pending. |
+
+Check the final success message or service status to confirm the outcome.
+
+## Hardware regression checks
+
+The host checks do not install packages or test hardware. Before testing, keep a known-good firmware image and back up the original boot menu and important data.
+
+On the target board, capture the UART log for the first and second boots. Check DisplayPort wake-up, reboot time, free space on the boot partition, and the camera and audio services.
