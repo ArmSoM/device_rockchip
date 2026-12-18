@@ -1,0 +1,4 @@
+# Kernel family	DTS prefixes	First boot	Root filesystem	Generic initrd	Mali family	Mali variant	ISP	APT suite
+rk3528	rk3528	extboot	/dev/mmcblk0p3	optional	utgard-450	x11	rkisp	carp-rk352x
+rk3576	rk3576	extboot	/dev/mmcblk0p3	optional	bifrost-g52-g13p0	x11-wayland-gbm	rkaiq_rk3576	-
+rk3588	rk3588,rk3588s	extboot	/dev/mmcblk0p3	optional	valhall-g610-g24p0	x11-wayland-gbm	rkaiq_rk3588	carp-rk3588
