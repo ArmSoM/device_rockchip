@@ -1,0 +1,31 @@
+#!/bin/sh
+# XFCE 4.16/4.18 use an image path per output. Run once per login.
+set -eu
+export LC_ALL=C
+dir=/usr/share/backgrounds/armsom
+channel=xfce4-desktop
+outputs=$(xrandr --query)
+printf '%s\n' "$outputs" | awk '
+    $2 == "connected" {
+        for (i = 3; i <= NF; i++) {
+            if ($i ~ /^[0-9]+x[0-9]+[+-][0-9]+[+-][0-9]+$/) {
+                split($i, size, /[x+-]/)
+                print $1, (size[1]+0 < size[2]+0 ? "portrait" : "landscape")
+                break
+            }
+        }
+    }
+' | while read -r output orientation; do
+    key=/backdrop/screen0/monitor$output/workspace0/last-image
+    target=$dir/$orientation.png
+    if current=$(xfconf-query -c "$channel" -p "$key" 2>/dev/null); then
+        # Both distributions also expose their default via a symlink.
+        case "$(readlink -f -- "$current")" in
+            "$dir/landscape.png" | "$dir/portrait.png") ;;
+            *) continue ;;
+        esac
+        [ "$current" = "$target" ] || xfconf-query -c "$channel" -p "$key" -s "$target"
+    else
+        xfconf-query -c "$channel" -p "$key" -n -t string -s "$target"
+    fi
+done

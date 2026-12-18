@@ -40,6 +40,32 @@ reject() {
 }
 reject bash "$init/boards.sh" check rk3576-armsom-missing
 
+# Exercise the same installer as both rootfs builds without entering a chroot.
+wallpaper=$sdk/$common/data/armsom-wallpaper
+dash -n "$wallpaper/xfce-wallpaper"
+(
+	cd "$tmp"
+	mkdir -p binary/etc
+	bash "$wallpaper/install.sh" binary server
+	[[ ! -e binary/usr ]]
+	reject bash "$wallpaper/install.sh" binary unknown
+	bash "$wallpaper/install.sh" binary gnome
+	base=binary/usr/share/backgrounds/armsom
+	for file in landscape.png portrait.png wallpaper.xml; do
+		cmp "$wallpaper/$file" "$base/$file"
+	done
+	test -s binary/usr/share/glib-2.0/schemas/90_armsom-wallpaper.gschema.override
+	[[ ! -e binary/etc/xdg/autostart/armsom-wallpaper.desktop ]]
+	mkdir -p xfce/binary/etc
+	cd xfce
+	bash "$wallpaper/install.sh" binary xfce
+	test -x binary/usr/lib/armsom/xfce-wallpaper
+	test -s binary/etc/xdg/autostart/armsom-wallpaper.desktop
+	cmp "$wallpaper/portrait.png" "$base/portrait.png"
+	cmp "$wallpaper/landscape.png" "$base/landscape.png"
+	[[ ! -e $base/wallpaper.xml ]]
+)
+
 # Preview with a sentinel package, isolated from the developer's output tree.
 mkdir -p "$tmp/$scripts" "$tmp/output/firmware"
 cp -- "$scripts"/{build.sh,armsom-plan} "$tmp/$scripts/"
@@ -79,4 +105,4 @@ reject "${check[@]}" verify release
 truncate -s 134217729 "$RK_FIRMWARE_DIR/boot.img"
 reject "${check[@]}" verify
 grep -q 'exceeds its partition by 1 bytes' "$tmp/error"
-echo 'PASS: syntax, board table, preview, partition bounds and stale images'
+echo 'PASS: syntax, board table, wallpapers, preview, partition bounds and stale images'

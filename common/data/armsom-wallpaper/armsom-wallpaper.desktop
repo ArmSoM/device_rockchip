@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ArmSoM display wallpaper
+OnlyShowIn=XFCE;
+Exec=/usr/lib/armsom/xfce-wallpaper
+Terminal=false
+NoDisplay=true

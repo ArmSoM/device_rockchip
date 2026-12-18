@@ -1,0 +1,9 @@
+<background>
+  <static>
+    <duration>8640000.0</duration>
+    <file>
+      <size width="1920" height="1080">/usr/share/backgrounds/armsom/landscape.png</size>
+      <size width="1200" height="1920">/usr/share/backgrounds/armsom/portrait.png</size>
+    </file>
+  </static>
+</background>

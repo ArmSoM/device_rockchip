@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="desktop-icons" type="empty">
+    <property name="single-click" type="bool" value="true"/>
+  </property>
+  <!-- xfdesktop migrates these defaults to each output's workspace on first use. -->
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitor0" type="empty">
+        <property name="image-path" type="string" value="/usr/share/backgrounds/armsom/landscape.png"/>
+      </property>
+      <property name="monitor1" type="empty">
+        <property name="image-path" type="string" value="/usr/share/backgrounds/armsom/landscape.png"/>
+      </property>
+      <property name="monitor2" type="empty">
+        <property name="image-path" type="string" value="/usr/share/backgrounds/armsom/landscape.png"/>
+      </property>
+      <property name="monitor3" type="empty">
+        <property name="image-path" type="string" value="/usr/share/backgrounds/armsom/landscape.png"/>
+      </property>
+    </property>
+  </property>
+</channel>
