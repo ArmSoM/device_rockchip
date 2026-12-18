@@ -1,0 +1,7 @@
+# Desktop defaults only. Keep manual locking and user preferences available.
+[org.gnome.desktop.session]
+idle-delay=0
+
+[org.gnome.settings-daemon.plugins.power]
+sleep-inactive-ac-type='nothing'
+idle-dim=false
