@@ -1,0 +1,31 @@
+# ArmSoM Linux SDK 检查与新增板型
+
+保持原有 `./build.sh chip` 选择和后续编译命令。以下检查在 SDK 根目录执行，不调用编译器，不挂载设备，也不生成固件。
+
+```sh
+bash device/rockchip/common/tests/armsom/sdk-check.sh
+bash device/rockchip/common/data/armsom-init/boards.sh list
+./build.sh kernel:dry-run
+```
+
+## 配置与缓存
+
+- 同平台增加载板时，按已支持板型准备 DTS、Makefile 目标、平台 uEnv 和编译所需的 defconfig。DTS 根节点首个 compatible 要与 DTS 文件名一致，文件名格式为 `rk<芯片>-armsom-<板型>`。不同厂商前缀可共存。仅由主板派生、没有单独 defconfig 的载板也会从 DTB 列表自动发现。
+- 新芯片还要确认 DDR、Loader、U-Boot、Kconfig、内核、存储与用户态依赖。`common/data/armsom-init/platforms.tsv` 声明已验证的芯片别名、启动布局、extlinux 根分区、initrd 策略、GPU、ISP 和 APT 软件源。当前只验证同盘 extboot 方案。对新介质或不同分区结构应先扩展相应检查，禁止套用临近芯片的参数。
+- 对 Debian 12 和 Ubuntu 22.04，公共启动文件统一从 `common/data/armsom-init` 安装，公共制镜像逻辑由 `common/data/armsom-rootfs` 提供。标准 rootfs 缓存依赖发行版、架构、平台、桌面、调试开关、脚本、软件包、overlay 和基础归档的摘要。首次更新后旧标准缓存会失效。显式指定的第三方镜像不受这个缓存策略管理。
+- 首次使用新版脚本要按原流程完整构建一次。单独打包时会检查 `output/firmware/.armsom` 下各阶段的目标和内容摘要。若提示不一致，按提示重建对应阶段，不要手改摘要。平台与发行版仓库要成套更新。
+- 128 MiB extboot 保留 1% 文件系统预留。带 ArmSoM 菜单的新内核包将 System.map 放在 `/usr/lib/linux-image-<release>/System.map` 并提供原路径链接。维护脚本先核对分区、空间、inode 和软件包冲突。原有 `dpkg -i linux-*.deb` 方式保留。容量不足时先备份并核实布局，不要自动清空 boot。headers 和 image 可以处于不同安装状态。
+- 现有通用 initrd 使用 U-Boot legacy 格式，默认保持原有可选策略。U-Boot 会检查环境、rootfs 分区、内核和 DTB 是否能加载。要将通用镜像设为必需项，请先完成对应板型的真实启动验证。
+
+## 首次启动与按需重启
+
+标准 Debian 12、Ubuntu 22.04 镜像保留首次自动初始化。请按原有方式完整构建一次，同时更新 boot 与 rootfs。若只替换单个分区或只安装内核包，旧固件中的启动脚本不会自动更新。
+
+- 制作镜像时分别记录内核镜像包和头文件包的 SHA-256。首启先检查来自 boot 的包与其摘要是否匹配，再核对 rootfs 预装记录、dpkg 状态、模块及头文件。匹配时跳过重复安装。重新使用旧 rootfs 且内核已变化时，沿用带备份和恢复的安装流程。
+- 当前内核版本和完整构建信息、启动入口、板型、设备树和默认菜单均能确认时，初始化完成后继续启动。只把相同 DTB 的副本改成软链接不会触发重启。用户空间初始化本身不要求标准 extboot 重启。
+- 重新安装内核，或无法确认当前启动配置时，正常完成初始化后请求一次重启。自定义 uEnv、启用 overlay 或使用备用启动入口都可能进入此分支。读取到上一次开机的待验证标记时先核验，避免重复请求。包校验不通过或必要步骤失败时保留现场，不标记本次完整初始化成功。
+- 查看 `/var/log/armsom-first-boot.log` 或执行 `journalctl -u rockchip.service -b`。日志中 `finalize` 表示本次已核实可以继续启动，`reboot` 表示请求重启，`confirm` 表示复核上一次首启的结果，`continue` 表示没有需要处理的首启请求。以末尾成功日志或服务状态确认实际结果。
+
+## 回归范围
+
+运行检查后，还需在实际设备上验证 UART 启动日志、双次启动、DP 唤醒、重启耗时、boot 容量、相机及音频服务。主机脚本测试不会安装包或验证硬件。复测前保留可用固件、原菜单和重要数据。
