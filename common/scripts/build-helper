@@ -33,7 +33,7 @@ run_command()
 		notice "$@"
 	else
 		notice "+ $@"
-		$@
+		"$@"
 	fi
 }
 
@@ -44,7 +44,7 @@ try_func()
 	# Don't log these hooks
 	case "${1%_hook}" in
 		init | pre_build)
-			$@
+			"$@"
 			return 0
 			;;
 	esac
@@ -54,13 +54,13 @@ try_func()
 		type $DRY_FUNC >/dev/null 2>/dev/null || return 0
 
 		shift
-		$DRY_FUNC $@
+		"$DRY_FUNC" "$@"
 		return 0
 	fi
 
 	LOG_FILE="$(start_log ${LOG_FILE_NAME%%_*} $LOG_FILE_NAME)"
 	echo -e "# run func: $@\n" >> "$LOG_FILE"
-	$@ 2>&1 | tee -a "$LOG_FILE"
+	"$@" 2>&1 | tee -a "$LOG_FILE"
 
 	FUNC_RET=${PIPESTATUS[0]}
 	if [ $FUNC_RET -ne 0 ]; then
@@ -77,9 +77,9 @@ try_hook()
 	shift
 
 	if echo "$CMDS" | grep -qE "^default( |$)"; then
-		OPTS="default $@"
+		OPTS="default $*"
 	else
-		OPTS="$@ default"
+		OPTS="$* default"
 	fi
 
 	type $FUNC >/dev/null 2>/dev/null || return 0
@@ -152,22 +152,22 @@ case "$1" in
 		;;
 	init)
 		shift
-		try_hook init_hook "$INIT_CMDS" $@
+		try_hook init_hook "$INIT_CMDS" "$@"
 		exit 0
 		;;
 	pre-build)
 		shift
-		try_hook pre_build_hook "$PRE_BUILD_CMDS" $@
+		try_hook pre_build_hook "$PRE_BUILD_CMDS" "$@"
 		exit 0
 		;;
 	build)
 		shift
-		try_hook build_hook "$BUILD_CMDS" $@
+		try_hook build_hook "$BUILD_CMDS" "$@"
 		exit 0
 		;;
 	post-build)
 		shift
-		try_hook post_build_hook "$POST_BUILD_CMDS" $@
+		try_hook post_build_hook "$POST_BUILD_CMDS" "$@"
 		exit 0
 		;;
 esac
@@ -178,6 +178,6 @@ if [ "$DRY_RUN" ]; then
 fi
 
 if [ "$2" = "dry-run" ]; then
-	export DRY_RUN=1
-	set -- "$1" "${@:3}"
+	bash "$RK_SCRIPTS_DIR/armsom-plan" "$1:dry-run"
+	exit $?
 fi

@@ -5,7 +5,7 @@ if [ -z "$BASH_SOURCE" ]; then
 	case "${@:-shell}" in
 		shell) ./build.sh shell ;;
 		*)
-			./build.sh $@
+			./build.sh "$@"
 			bash
 			;;
 	esac
@@ -36,7 +36,7 @@ usage()
 	echo "Default option is '$RK_DEFAULT_TARGET'."
 
 	rm -f "$INITIAL_ENV"
-	exit 0
+	exit "${1:-0}"
 }
 
 # Export global functions
@@ -273,7 +273,7 @@ option_check()
 	CMDS="$1"
 	shift
 
-	for opt in $@; do
+	for opt in "$@"; do
 		for cmd in $CMDS; do
 			# NOTE: There might be patterns in commands
 			if echo "${opt%%:*}" | grep -qE "^$cmd$"; then
@@ -348,7 +348,7 @@ run_build_hooks()
 	# Don't log these stages (either interactive or with useless logs)
 	case "$1" in
 		init | pre-build | make-* | usage | parse-cmds)
-			run_hooks "$RK_BUILD_HOOK_DIR" "$@" || true
+			run_hooks "$RK_BUILD_HOOK_DIR" "$@" || return $?
 			return 0
 			;;
 	esac
@@ -449,9 +449,11 @@ parse_scripts()
 		[ "$(find "$RK_SCRIPTS_DIR" "$RK_CHIP_DIR" "$RK_CHIP_DIR/" \
 			-cnewer "$RK_MAKE_USAGE" 2>/dev/null)" ]; then
 		{
-			TEMP_FILE=$(mktemp -u)
+			TEMP_FILE=$(mktemp)
 
-			for c in $(ls "$RK_CHIPS_DIR"); do
+			for c in "$RK_CHIPS_DIR"/*; do
+				[ -d "$c" ] || continue
+				c=${c##*/}
 				usage_makefile_oneline "$c" "choose $c"
 			done > $TEMP_FILE
 
@@ -469,7 +471,7 @@ parse_scripts()
 		[ "$(find "$RK_SCRIPTS_DIR" "$RK_CHIP_DIR" "$RK_CHIP_DIR/" \
 			-cnewer "$RK_PARSED_CMDS" 2>/dev/null)" ]; then
 		{
-			TEMP_FILE=$(mktemp -u)
+			TEMP_FILE=$(mktemp)
 			{
 				echo "#!/bin/bash"
 				run_build_hooks parse-cmds
@@ -498,11 +500,46 @@ makefile_options()
 	exit 0
 }
 
+# Session files are data. Never re-evaluate inherited shell values as code.
+save_rk_env()
+{
+	local key
+	while IFS= read -r key; do
+		[[ $key =~ ^RK_[A-Za-z0-9_]+$ ]] || continue
+		case "$key" in
+			*PASSWORD*|*PASSWD*|*TOKEN*|*SECRET*|*PRIVATE_KEY*|*API_KEY*) continue ;;
+		esac
+		[[ ${!key} != *$'\n'* ]] || continue
+		printf '%s=%s\n' "$key" "${!key}"
+	done < <(compgen -e)
+}
+
+restore_rk_env()
+{
+	local item key
+	while IFS= read -r item; do
+		[[ $item =~ ^RK_[A-Za-z0-9_]+= ]] || continue
+		key=${item%%=*}
+		printf -v "$key" '%s' "${item#*=}"
+		export "${key?}"
+	done < "$1"
+}
+
 main()
 {
+	# Dispatch before config parsing or hook discovery. Both can write files.
+	local arg scripts
+	scripts=$(dirname "$(realpath "$BASH_SOURCE")") || return 1
+	for arg in "$@"; do
+		case "$arg" in
+			*:dry-run|*:dry-run:*|dry-run)
+				bash "$scripts/armsom-plan" "$@"
+				return $? ;;
+		esac
+	done
 	# Early handler of Makefile options
 	case "$@" in
-		make-*) makefile_options $@ ;;
+		make-*) makefile_options "$@" ;;
 	esac
 
 	[ -z "$DEBUG" ] || set -x
@@ -510,11 +547,23 @@ main()
 	trap 'err_handler' ERR
 	set -eE
 
-	# Save intial envionments
-	unset INITIAL_SESSION
-	INITIAL_ENV=$(mktemp -u)
-	env > "$INITIAL_ENV"
+	# Keep independent invocations from sharing board selection and outputs.
+	# Child post-rootfs calls run inside the owning session.
+	if [ -z "$RK_SESSION" ] && [ "${1:-}" != shell ]; then
+		local lockfd
+		exec {lockfd}<"$scripts/../../../.."
+		flock -n "$lockfd" || { error "Another SDK build is running"; return 1; }
+	fi
 
+	# Save only SDK settings, never the entire caller environment.
+	unset INITIAL_SESSION
+	INITIAL_ENV=$(mktemp)
+	save_rk_env > "$INITIAL_ENV"
+
+	[[ -z $RK_SESSION || $RK_SESSION =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || {
+		error "Unsafe SDK session name"
+		return 1
+	}
 	[ "$RK_SESSION" ] || INITIAL_SESSION=1
 
 	# Setup basic environments
@@ -564,12 +613,16 @@ main()
 
 	cd "$RK_SDK_DIR"
 	[ -f README.md ] || ln -rsf "$RK_COMMON_DIR/README.md" .
+	# This SDK root is assembled by repo. Never overwrite local policy.
+	if [[ -f $RK_DEVICE_DIR/AGENTS.md && ! -e AGENTS.md && ! -L AGENTS.md ]]; then
+		ln -rs "$RK_DEVICE_DIR/AGENTS.md" AGENTS.md
+	fi
 	[ -d common ] || ln -rsf "$RK_COMMON_DIR" .
 
 	# TODO: Remove it in the repo manifest.xml
 	rm -f envsetup.sh
 
-	OPTIONS="${@:-$RK_DEFAULT_TARGET}"
+	OPTIONS="${*:-$RK_DEFAULT_TARGET}"
 
 	# Special handle for chip and defconfig
 	# e.g. ./build.sh rk3588:rockchip_defconfig
@@ -577,7 +630,7 @@ main()
 		if [ -d "$RK_CHIPS_DIR/${opt%%:*}" ]; then
 			OPTIONS=$(echo "$OPTIONS" | xargs -n 1 | \
 				sed "s/^$opt$/chip:$opt/" | xargs)
-		elif echo "$opt" | grep -q "^[0-9a-z_]*_defconfig$"; then
+		elif echo "$opt" | grep -q "^[0-9a-z_.-]*_defconfig$"; then
 			OPTIONS=$(echo "$OPTIONS" | xargs -n 1 | \
 				sed "s/^$opt$/defconfig:$opt/" | xargs)
 		fi
@@ -599,7 +652,7 @@ main()
 				grep -wq clean_hook \
 					"$RK_SCRIPTS_DIR/mk-$MODULE.sh" \
 					"$RK_CHIP_SCRIPTS_DIR/mk-$MODULE.sh" \
-					2>/dev/null || usage
+					2>/dev/null || usage 2
 				;&
 			shell | buildroot-shell | bshell | cleanall)
 				# Check single options
@@ -628,7 +681,7 @@ main()
 				;;
 		esac
 
-		usage
+		usage 2
 	done
 
 	# Prepare log dirs
@@ -640,15 +693,22 @@ main()
 		message "Log saved at $RK_LOG_DIR"
 	fi
 
-	# Drop old logs
-	cd "$RK_LOG_BASE_DIR"
-	rm -rf $(ls -t | sed '1,10d')
-	cd "$RK_SDK_DIR"
+	# Retain the ten latest dated sessions. Ignore other content and links.
+	(
+		cd "$RK_SESSION_DIR" || exit 1
+		shopt -s nullglob
+		logs=(20??-??-??_??-??-??)
+		for ((i = 0; i < ${#logs[@]} - 10; i++)); do
+			old=${logs[i]}
+			[[ $old =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || continue
+			[[ $old != "$RK_SESSION" && -d $old && ! -L $old ]] || continue
+			rm -rf -- "$old"
+		done
+	)
 
 	# Save initial envionments
 	if [ "$INITIAL_SESSION" ]; then
-		rm -f "$RK_INITIAL_ENV"
-		cp "$INITIAL_ENV" "$RK_INITIAL_ENV"
+		install -m 0600 "$INITIAL_ENV" "$RK_INITIAL_ENV"
 		ln -rsf "$RK_INITIAL_ENV" "$RK_OUTDIR/"
 	fi
 	rm -f "$INITIAL_ENV"
@@ -671,20 +731,17 @@ main()
 	export RK_KERNEL_VERSION="$(kernel_version)"
 
 	if [ -z "$INITIAL_SESSION" ]; then
-		# Inherit session environments
-		sed -n 's/^\(RK_.*=\)\(.*\)/\1"\2"/p' "$RK_FINAL_ENV" > \
-			"$INITIAL_ENV"
-		source "$INITIAL_ENV"
-		rm -f "$INITIAL_ENV"
+		restore_rk_env "$RK_FINAL_ENV"
 	else
 		# Detect and save custom environments
 
 		# Find custom environments
 		rm -f "$RK_CUSTOM_ENV"
-		for cfg in $(grep "^RK_" "$RK_INITIAL_ENV" || true); do
-			env | grep -q "^${cfg//\"/}$" || \
-				echo "$cfg" >> "$RK_CUSTOM_ENV"
-		done
+		while IFS= read -r cfg; do
+			key=${cfg%%=*}
+			[[ $key =~ ^RK_[A-Za-z0-9_]+$ ]] || continue
+			[[ -v $key && ${!key} == "${cfg#*=}" ]] || printf '%s\n' "$cfg" >> "$RK_CUSTOM_ENV"
+		done < "$RK_INITIAL_ENV"
 
 		# Allow custom environments overriding
 		if [ -e "$RK_CUSTOM_ENV" ]; then
@@ -694,8 +751,8 @@ main()
 			cat "$RK_CUSTOM_ENV"
 
 			warning "Assuming that is expected, please clear them if otherwise."
-			read -t 10 -p "Press enter to continue."
-			source "$RK_CUSTOM_ENV"
+			read -t 10 -p "Press enter to continue." || :
+			restore_rk_env "$RK_CUSTOM_ENV"
 
 			if grep -q "^RK_KERNEL_VERSION=" "$RK_CUSTOM_ENV"; then
 				warning "Custom RK_KERNEL_VERSION ignored!"
@@ -757,19 +814,24 @@ main()
 
 	# Save final environments
 	rm -f "$RK_FINAL_ENV"
-	env > "$RK_FINAL_ENV"
+	(umask 077; save_rk_env > "$RK_FINAL_ENV")
 	ln -rsf "$RK_FINAL_ENV" "$RK_OUTDIR/"
 
 	# Log configs
 	message "\n=========================================="
 	message "          Final configs"
 	message "=========================================="
-	env | grep -E "^RK_.*=.+" | grep -vE "PARTITION_[0-9]" | \
+	save_rk_env | grep -E "^RK_.*=.+" | grep -vE "PARTITION_[0-9]" | \
 		grep -vE "=\"\"$|_DEFAULT=y|^RK_DEFAULT_TARGET|CMDS=" | \
 		grep -vE "^RK_CONFIG|_BASE_CFG=|_LINK=|DIR=|_ENV=|_NAME=|_DTB=" | \
 		grep -vE "_HELPER=|_SUPPORTS=|_ARM64=|_ARM=|_HOST=" | \
 		grep -vE "^RK_ROOTFS_SYSTEM_|^RK_YOCTO_DISPLAY_PLATFORM_" | sort
 	echo
+
+	# Validate board inputs before any build stage can replace images.
+	if [[ $RK_KERNEL_EXTBOOT == y && $RK_KERNEL_DTS_NAME == rk*-armsom-* ]]; then
+		bash "$RK_DATA_DIR/armsom-init/boards.sh" check "$RK_KERNEL_DTS_NAME"
+	fi
 
 	# Pre-build stage (submodule configuring, etc.)
 	run_build_hooks pre-build $OPTIONS
@@ -783,7 +845,7 @@ main()
 
 if [ "$0" != "$BASH_SOURCE" ]; then
 	# Sourced, executing it directly
-	"$BASH_SOURCE" ${@:-shell}
+	"$BASH_SOURCE" "${@:-shell}"
 elif [ "$0" == "$BASH_SOURCE" ]; then
 	# Executed directly
 	main "${@%%:}"

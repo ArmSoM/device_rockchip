@@ -2,6 +2,7 @@
 
 switch_defconfig()
 {
+	[[ -n $1 ]] || { error "Empty defconfig"; return 1; }
 	DEFCONFIG="$1"
 
 	[ -f "$DEFCONFIG" ] || DEFCONFIG="$RK_CHIP_DIR/$DEFCONFIG"
@@ -16,8 +17,7 @@ switch_defconfig()
 	ln -rsf "$DEFCONFIG" "$RK_DEFCONFIG_LINK"
 
 	DEFCONFIG="$(realpath "$DEFCONFIG")"
-	rm -rf "$RK_CHIP_DIR"
-	ln -rsf "$(dirname "$DEFCONFIG")" "$RK_CHIP_DIR"
+	ln -rsfT -- "$(dirname "$DEFCONFIG")" "$RK_CHIP_DIR"
 
 	make $(basename "$DEFCONFIG")
 }
@@ -53,13 +53,16 @@ choose_defconfig()
 
 				local INDEX
 				read -p "Which would you like? [1]: " INDEX
-				INDEX=$((${INDEX:-1} - 1))
+				INDEX=${INDEX:-1}
+				[[ $INDEX =~ ^[1-9][0-9]{0,3}$ ]] && (( INDEX <= DEFCONFIG_ARRAY_LEN )) ||
+					{ error "Invalid defconfig selection"; return 1; }
+				INDEX=$((INDEX - 1))
 				DEFCONFIG="${DEFCONFIG_ARRAY[$INDEX]}"
 			fi
 			;;
 	esac
 
-	switch_defconfig $DEFCONFIG
+	switch_defconfig "$DEFCONFIG"
 }
 
 choose_chip()
@@ -85,15 +88,18 @@ choose_chip()
 
 				local INDEX
 				read -p "Which would you like? [1]: " INDEX
-				INDEX=$((${INDEX:-1} - 1))
+				INDEX=${INDEX:-1}
+				[[ $INDEX =~ ^[1-9][0-9]{0,3}$ ]] && (( INDEX <= CHIP_ARRAY_LEN )) ||
+					{ error "Invalid chip selection"; return 1; }
+				INDEX=$((INDEX - 1))
 				CHIP="${CHIP_ARRAY[$INDEX]}"
 			fi
 			;;
 	esac
 
 	notice "Switching to chip: $CHIP"
-	rm -rf "$RK_CHIP_DIR"
-	ln -rsf "$RK_CHIPS_DIR/$CHIP" "$RK_CHIP_DIR"
+	[[ -n $CHIP && -d $RK_CHIPS_DIR/$CHIP ]] || return 1
+	ln -rsfT -- "$RK_CHIPS_DIR/$CHIP" "$RK_CHIP_DIR"
 
 	choose_defconfig $2
 }
@@ -103,8 +109,17 @@ prepare_config()
 	[ -e "$RK_CHIP_DIR" ] || choose_chip
 
 	cd "$RK_DEVICE_DIR"
-	rm -f $(ls "$RK_CHIPS_DIR")
-	ln -rsf "$(readlink "$RK_CHIP_DIR")" .
+	local chip link
+	for chip in "$RK_CHIPS_DIR"/*; do
+		link=${chip##*/}
+		if [ -L "$link" ]; then
+			rm -f -- "$link"
+		fi
+	done
+	chip=$(realpath -e "$RK_CHIP_DIR") || return 1
+	link=${chip##*/}
+	[[ ! -e $link ]] || { error "Refusing to replace $PWD/$link"; return 1; }
+	ln -rsT -- "$chip" "$link"
 	cd "$RK_SDK_DIR"
 
 	if [ ! -r "$RK_DEFCONFIG_LINK" ]; then

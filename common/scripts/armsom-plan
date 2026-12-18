@@ -1,0 +1,32 @@
+#!/bin/bash
+# No configuration hooks, sessions, mktemp, or output changes in a preview.
+set -eu
+
+sdk=$(realpath "$(dirname "$0")/../../../..")
+config=$sdk/output/.config
+read_setting() {
+	[ -r "$config" ] || return 0
+	sed -n "s/^$1=\"\([a-zA-Z0-9_.-]*\)\"$/\1/p" "$config" | head -n 1
+}
+target=${1%:dry-run}
+if [ "$#" != 1 ] || [ "$target" = "$1" ]; then
+	echo "Use one <target>:dry-run at a time. No action taken." >&2
+	exit 2
+fi
+printf '[dry-run] %s (%s, %s)\n' "$target" "$(read_setting RK_KERNEL_DTS_NAME)" "$(read_setting RK_ROOTFS_SYSTEM)"
+case "$target" in
+	kernel|kernel-[0-9]*)
+		printf 'Kernel config: %s\n' "$(read_setting RK_KERNEL_CFG)"
+		if [ -r "$config" ] && grep -qx RK_KERNEL_EXTBOOT=y "$config"; then
+			echo 'Configure kernel -> kernel DEBs -> verify DEBs -> extboot.img -> boot.img'
+		else
+			echo 'Configure kernel -> kernel image and DTBs -> boot image'
+		fi ;;
+	kerneldeb) echo 'Configure kernel -> make bindeb-pkg' ;;
+	extboot) echo 'Verify boot inputs -> stage files -> check space -> publish extboot.img' ;;
+	loader|uboot|u-boot) printf 'U-Boot %s -> validate loader -> publish bootloader\n' "$(read_setting RK_UBOOT_CFG)" ;;
+	kernel-modules|modules) echo 'Configure kernel -> modules -> modules_install' ;;
+	all) echo 'Validate board -> loader -> kernel -> rootfs -> verify firmware -> update image' ;;
+	rootfs|debian|ubuntu|firmware|updateimg|recovery-kernel) echo "Planned stage: $target" ;;
+	*) echo "Unknown preview target: $target" >&2; exit 2 ;;
+esac
