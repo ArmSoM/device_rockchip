@@ -17,6 +17,7 @@ case "${PWD##*/}" in
 esac
 # Reuse requires the same input manifest, including the selected archive if present.
 inputs=(*.sh overlay overlay-* "packages/$arch" "$data"/armsom-{audio,init,rootfs} "${base[@]}")
+inputs+=("$data/../packages/armsom-overlay")
 if [[ $desktop != server ]]; then
 	inputs+=("$data/armsom-wallpaper")
 fi

@@ -68,6 +68,22 @@ verify_debs() {
     done
 }
 
+# The same architecture-independent package is used on desktop and server.
+install_overlay_tool() {
+    local deb=/packages/armsom-overlay.deb digest file
+    apt-get install -y --no-remove --reinstall "$deb" || return 1
+    verify_debs "$deb" || return 1
+    # A base image may already have a different build of this version.
+    [[ -x /usr/sbin/armsom-overlay && -s /usr/lib/armsom-overlay/overlay.py ]] || return 1
+    # Ubuntu minimal images can omit /usr/share/doc. Compare the runtime files.
+    for file in usr/sbin/armsom-overlay usr/lib/armsom-overlay/overlay.py; do
+        dpkg-deb --fsys-tarfile "$deb" | tar -xOf - "./$file" | cmp - "/$file" || return 1
+    done
+    digest=$(sha256sum -- "$deb") || return 1
+    mkdir -p /var/lib/armsom || return 1
+    printf '%s\n' "${digest%% *}" > /var/lib/armsom/overlay-package.sha256
+}
+
 configure_power_key() {
     # Some base images use the distribution's own triggerhappy service.
     if [[ -f /etc/Powermanager/triggerhappy.service ]]; then

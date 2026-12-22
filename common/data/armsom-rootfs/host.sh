@@ -66,6 +66,12 @@ rootfs_select_packages() {
         echo "Missing GPU or camera package for $SOC/$ARCH ($mali, $ISP)" >&2
         return 1
     fi
+    # A leftover distro copy could also be installed by the desktop test glob.
+    if compgen -G "packages/$ARCH/armsom/armsom-overlay_*.deb" >/dev/null; then
+        echo "Remove the obsolete distro copy of armsom-overlay in packages/$ARCH/armsom/" >&2
+        return 1
+    fi
+    overlay_deb=$(bash "$ROOTFS_DATA/armsom-rootfs/overlay-package.sh") || return 1
     platform_debs=("${gpu[@]}" "${camera[@]}")
 }
 
@@ -92,6 +98,7 @@ rootfs_stage_packages() {
     sudo cp -rpf packages/"$ARCH"/* "$TARGET_ROOTFS_DIR/packages/"
     sudo mkdir -p "$TARGET_ROOTFS_DIR/packages/install_packages"
     sudo cp -pf -- "${platform_debs[@]}" "$TARGET_ROOTFS_DIR/packages/install_packages/"
+    sudo install -m 0644 -- "$overlay_deb" "$TARGET_ROOTFS_DIR/packages/armsom-overlay.deb" || return 1
     # Building a standalone rootfs without any kernel package is supported.
     if [[ -f ${headers[0]} ]]; then
         image=${headers[0]/linux-headers-/linux-image-}
