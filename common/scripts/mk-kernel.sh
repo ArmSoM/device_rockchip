@@ -270,7 +270,10 @@ do_build_extboot()
 	if [ ! -e "$EXTBOOT_DIR/uEnv/uEnv.txt" ] && [ -f "$EXTBOOT_DIR/uEnv/uEnvArmsom.txt" ]; then
 		ln -sfn uEnvArmsom.txt "$EXTBOOT_DIR/uEnv/uEnv.txt"
 	fi
-	cp "$EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb" "$EXTBOOT_DIR/rk-kernel.dtb"
+	cp "$EXTBOOT_DTB_DIR/${RK_KERNEL_DTS_NAME}.dtb" "$EXTBOOT_DIR/rk-kernel.dtb" || return 1
+	if [[ $RK_KERNEL_DTS_NAME == rk*-armsom-* ]] && extboot_uses_sdk_init; then
+		bash "$RK_SCRIPTS_DIR/armsom-check-overlays" --boot "$EXTBOOT_DIR" || return 1
+	fi
 
 	local initrd="$RK_SDK_DIR/armsom-initrd/$RK_KERNEL_ARCH/initrd-$KERNEL_MAIN_VER"
 	if [[ $initrd_policy == required ]]; then

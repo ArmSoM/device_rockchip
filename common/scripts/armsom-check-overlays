@@ -1,0 +1,99 @@
+#!/bin/bash
+# Check the same board menus and offline tool that go into the image.
+set -euo pipefail
+export LC_ALL=C
+common=$(realpath -e "$(dirname "$0")/..")
+dt=$common/../../../kernel/arch/arm64/boot/dts/rockchip
+
+fail() {
+	echo "ArmSoM overlays: $*" >&2
+	exit 1
+}
+case ${1:-} in
+	--sources | --built) [[ $# == 1 ]] || fail "unexpected arguments" ;;
+	*) [[ $# == 2 && $1 == --boot ]] || fail 'usage: armsom-check-overlays --sources | --built | --boot DIR' ;;
+esac
+command -v fdtget > /dev/null || fail 'install device-tree-compiler (fdtget)'
+if [[ $1 != --sources ]]; then
+	command -v fdtoverlay > /dev/null || fail 'install device-tree-compiler (fdtoverlay)'
+fi
+deb=$(bash "$common/data/armsom-rootfs/overlay-package.sh")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+dpkg-deb -x "$deb" "$tmp/tool"
+tool=$tmp/tool/usr/sbin/armsom-overlay
+count=0
+failed=0
+
+# Read direct Kbuild lists, including continued lines, without evaluating Make.
+targets() {
+	awk -v family="dtbo-\$(CONFIG_CPU_$1)" '
+		{ sub(/#.*/, "") }
+		/^dtbo-/ { use = ($1 == family || $1 == "dtbo-y") }
+		use { for (i = 1; i <= NF; i++) if ($i ~ /\.dtbo$/) print $i }
+		! /\\[[:space:]]*$/ { use = 0 }
+	' "$dt/overlay/Makefile"
+}
+
+check_menu() {
+	local mode=$1 boot=$2 board=$3 line file path disabled
+	local -a enabled=()
+	echo "Checking $board ($mode)"
+	if [[ $mode == --sources ]]; then
+		# --list parses the menu even before the DTBs are built.
+		"$tool" --boot-dir "$boot" --list > /dev/null
+	else
+		"$tool" --boot-dir "$boot" --check > /dev/null
+		fdtget -t s "$boot/rk-kernel.dtb" / compatible > /dev/null
+	fi
+	# The tool validates the entry syntax, the menu boundaries and file paths.
+	while IFS= read -r line || [[ -n $line ]]; do
+		[[ $line =~ ^[[:space:]]*(#?)dtoverlay=([^,[:space:]]+) ]] || continue
+		disabled=${BASH_REMATCH[1]}
+		path=${BASH_REMATCH[2]}
+		file=${path##*/}
+		[[ $path == "/dtb/overlay/$file" ]] || fail "$board: unsupported overlay path $path"
+		((++count))
+		if [[ $mode == --sources ]]; then
+			[[ -s $dt/overlay/${file%.dtbo}.dts ]] || fail "$board: missing DTS for $file"
+			grep -Fxq -- "$file" "$tmp/targets" || fail "$board: $file missing from overlay/Makefile"
+		elif [[ -z $disabled ]]; then
+			enabled+=("$boot$path")
+		elif ! fdtoverlay -i "$boot/rk-kernel.dtb" -o "$tmp/result.dtb" "$boot$path"; then
+			echo "WARNING: $board: disabled overlay $file does not apply alone" >&2
+			((++failed))
+		fi
+	done < "$boot/uEnv/uEnv.txt"
+	# Enabled overlays can depend on earlier entries. Apply them in boot order.
+	if ((${#enabled[@]})); then
+		fdtoverlay -i "$boot/rk-kernel.dtb" -o "$tmp/result.dtb" "${enabled[@]}" ||
+			fail "$board: cannot apply the enabled overlays in menu order"
+	fi
+}
+
+if [[ $1 == --boot ]]; then
+	boot=$(realpath -e -- "$2")
+	[[ $boot != /boot && $boot != / ]] || fail 'expected a staged boot directory'
+	menu=$(realpath -e "$boot/uEnv/uEnv.txt")
+	check_menu "$1" "$boot" "${menu##*/}"
+else
+	bash "$common/data/armsom-init/boards.sh" list > "$tmp/boards"
+	boot=$tmp/boot
+	mkdir -p "$boot/uEnv"
+	if [[ $1 == --built ]]; then
+		mkdir -p "$boot/dtb/overlay"
+		cp -- "$dt"/overlay/*.dtbo "$boot/dtb/overlay/"
+	fi
+	while IFS=$'\t' read -r name family menu _; do
+		cp -- "$dt/uEnv/$family/$menu" "$boot/uEnv/uEnv.txt"
+		if [[ $1 == --sources ]]; then
+			targets "${family^^}" > "$tmp/targets"
+		else
+			cp -- "$dt/$name.dtb" "$boot/rk-kernel.dtb"
+		fi
+		check_menu "$1" "$boot" "$name"
+	done < "$tmp/boards"
+fi
+echo "Checked $count menu entries"
+if ((failed)); then echo "Disabled overlay merge failures: $failed" >&2; fi
+[[ $1 != --built || $failed == 0 ]]
