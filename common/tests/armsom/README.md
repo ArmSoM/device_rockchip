@@ -10,6 +10,28 @@ bash device/rockchip/common/data/armsom-init/boards.sh list
 ./build.sh kernel:dry-run
 ```
 
+## 预装 armsom-overlay
+
+Debian 12 和 Ubuntu 22.04 的桌面版与 Server 共用 [armsom-overlay 软件包](../../packages/armsom-overlay/)。源码在 [ArmSoM/armsom-overlay](https://github.com/ArmSoM/armsom-overlay) 独立维护。SDK 只使用本地 DEB，构建时无需拉取工具仓库。
+
+- 更新工具时，在独立仓库使用 `make release`。将同一次生成的 `armsom-overlay_<版本>_all.deb` 和 `version.conf` 一起放入公共目录，替换上个版本。每个版本记录源码提交和 SHA-256。不要在发行版目录再放一份。
+- 迁移时配套更新 `device/rockchip`、`debian12` 和 `ubuntu22.04`。首次构建会更新标准 rootfs 缓存。已有板端系统不会自动升级。回退软件包时同时还原对应的版本记录，按原方式重新构建。
+- 宿主机需提供 Bash、Python 3.9 或更高版本、`dpkg-deb` 和 `device-tree-compiler`。运行 `sdk-check.sh` 时，会用包内工具读取各板菜单，并核对 Overlay 源文件和内核 Makefile。
+- 标准 ArmSoM 镜像会在生成 extboot 前检查实际菜单、DTB 和 DTBO。启用项按菜单顺序合并，失败时停止打包。默认关闭项单独试合并，失败时输出警告。硬件互斥信息取决于 DTBO 的 `/metadata`，仍需实机验证。
+
+在 SDK 根目录按需执行以下检查。
+
+```sh
+# 仅检查源码菜单，无需已编译的 DTB
+bash device/rockchip/common/scripts/armsom-check-overlays --sources
+# 检查当前已准备的启动目录，不修改文件
+bash device/rockchip/common/scripts/armsom-check-overlays --boot kernel/extboot
+# 所有平台的 DTB、DTBO 已生成后严格检查，关闭项单独合并失败也会返回非零
+bash device/rockchip/common/scripts/armsom-check-overlays --built
+```
+
+`--built` 使用内核目录现有的二进制文件。跨平台切换或更新设备树后，先确认它们与源码一致。检查不会自动编译设备树。
+
 ## 配置与缓存
 
 - 同平台增加载板时，按已支持板型准备 DTS、Makefile 目标、平台 uEnv 和编译所需的 defconfig。DTS 根节点首个 compatible 要与 DTS 文件名一致，文件名格式为 `rk<芯片>-armsom-<板型>`。不同厂商前缀可共存。仅由主板派生、没有单独 defconfig 的载板也会从 DTB 列表自动发现。

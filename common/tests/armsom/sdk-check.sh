@@ -20,6 +20,8 @@ dash -n "$pkg/builddeb"
 dash -n "$pkg/armsom-boot-budget.sh"
 dash -n "$init/wifibt-init.sh"
 bash "$init/boards.sh" audit
+bash "$scripts/armsom-check-overlays" --sources
+bash "$common/tests/armsom/overlay-package.sh"
 bash "$init/test-first-boot.sh"
 bash "$init/test-first-boot-policy.sh"
 bash "$pkg/tests/armsom-boot.sh"
@@ -105,4 +107,4 @@ reject "${check[@]}" verify release
 truncate -s 134217729 "$RK_FIRMWARE_DIR/boot.img"
 reject "${check[@]}" verify
 grep -q 'exceeds its partition by 1 bytes' "$tmp/error"
-echo 'PASS: syntax, board table, wallpapers, preview, partition bounds and stale images'
+echo 'PASS: syntax, board table, overlays, wallpapers, preview, partition bounds and stale images'

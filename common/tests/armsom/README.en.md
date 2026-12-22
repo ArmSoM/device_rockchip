@@ -12,6 +12,28 @@ bash device/rockchip/common/data/armsom-init/boards.sh list
 
 The first command runs the offline checks. The second lists the boards the SDK detects. The third previews the kernel build for the selected target.
 
+## Preinstalling armsom-overlay
+
+Debian 12 and Ubuntu 22.04 desktop and server images share [one overlay package](../../packages/armsom-overlay/). The [ArmSoM/armsom-overlay repository](https://github.com/ArmSoM/armsom-overlay) maintains the source. SDK builds use the local DEB and do not fetch the tool repository.
+
+- Run `make release` in the tool repository. Replace the previous package and manifest in the shared directory with `armsom-overlay_<version>_all.deb` and `version.conf` from the same build. The manifest records the source commit and package SHA-256. Keep distribution package directories free of older copies.
+- Update `device/rockchip`, `debian12` and `ubuntu22.04` together for this migration. The next build refreshes standard rootfs caches. Existing boards do not update automatically. To revert a tool update, restore both the package and its matching manifest before rebuilding.
+- Install Bash, Python 3.9 or later, `dpkg-deb` and `device-tree-compiler` on the host. The offline SDK checks use the packaged tool to parse board menus and verify the Overlay DTS files and kernel Makefile targets.
+- Before creating extboot, standard ArmSoM builds check the staged menu, DTB and DTBOs. Enabled entries must apply in menu order. Disabled entries are tried individually and produce warnings on merge failure. Resource checks rely on DTBO `/metadata`. Verify hardware on the board.
+
+Run these checks from the SDK root as needed.
+
+```sh
+# Inspect source menus without compiled DTBs.
+bash device/rockchip/common/scripts/armsom-check-overlays --sources
+# Verify a staged boot directory without modifying it.
+bash device/rockchip/common/scripts/armsom-check-overlays --boot kernel/extboot
+# Check all boards. Individual merge failures for disabled entries also fail this check.
+bash device/rockchip/common/scripts/armsom-check-overlays --built
+```
+
+The last check requires current DTBs and DTBOs for all platforms in the kernel tree. Check for stale binaries after changing platforms or editing device trees. These checks do not compile device trees.
+
 ## Adding a board
 
 ### Carrier board for a supported SoC
