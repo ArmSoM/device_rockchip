@@ -85,7 +85,7 @@ do_build_updateimg()
 		warning "RK_AB_UPDATE enabled, without having A/B partitions!"
 	fi
 
-	bash "$RK_SCRIPTS_DIR/armsom-artifacts" verify
+	bash "$RK_SCRIPTS_DIR/armsom-artifacts" prepare
 	[[ $OUT_DIR == "$RK_SDK_DIR/output/"* && ! -L $OUT_DIR && ! -L $IMAGE_DIR ]] || exit 1
 	mkdir -p "$IMAGE_DIR"
 	local stage

@@ -22,6 +22,7 @@ dash -n "$init/wifibt-init.sh"
 bash "$init/boards.sh" audit
 bash "$scripts/armsom-check-overlays" --sources
 bash "$common/tests/armsom/overlay-package.sh"
+bash "$common/tests/armsom/kernel-pair.sh"
 bash "$init/test-first-boot.sh"
 bash "$init/test-first-boot-policy.sh"
 bash "$pkg/tests/armsom-boot.sh"

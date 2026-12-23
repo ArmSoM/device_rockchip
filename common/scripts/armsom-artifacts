@@ -82,11 +82,17 @@ case "$1" in
 		trap 'rm -f -- "$tmp"' EXIT
 		describe "$2" > "$tmp"
 		mv -fT -- "$tmp" "$stamps/$2" ;;
-	verify)
+	prepare|verify)
 		check_sizes
 		verify loader kernel rootfs
-		if [[ ${2:-} == release && -n ${RK_UPDATE:-} ]]; then
+		if [[ $1 == prepare ]]; then
+			scripts=$(dirname "$(realpath "$0")")
+			# The sync stage may replace only a verified, SDK-managed rootfs.
+			# shellcheck source=armsom-sync-kernel
+			source "$scripts/armsom-sync-kernel"
+			prepare_kernel_pair "$scripts" "$dir"
+		elif [[ ${2:-} == release && -n ${RK_UPDATE:-} ]]; then
 			verify update
 		fi ;;
-	*) fail "usage: $0 record STAGE | verify [release]" ;;
+	*) fail "usage: $0 record STAGE | prepare | verify [release]" ;;
 esac

@@ -67,7 +67,7 @@ build_firmware()
 	if [ -n "$RK_UPDATE" ]; then
 		"$RK_SCRIPTS_DIR/mk-updateimg.sh"
 	else
-		bash "$RK_SCRIPTS_DIR/armsom-artifacts" verify
+		bash "$RK_SCRIPTS_DIR/armsom-artifacts" prepare
 	fi
 
 	message "Images under $RK_FIRMWARE_DIR/ are ready!"

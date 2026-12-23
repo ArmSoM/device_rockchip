@@ -41,6 +41,12 @@ bash device/rockchip/common/scripts/armsom-check-overlays --built
 - 128 MiB extboot 保留 1% 文件系统预留。带 ArmSoM 菜单的新内核包将 System.map 放在 `/usr/lib/linux-image-<release>/System.map` 并提供原路径链接。维护脚本先核对分区、空间、inode 和软件包冲突。原有 `dpkg -i linux-*.deb` 方式保留。容量不足时先备份并核实布局，不要自动清空 boot。headers 和 image 可以处于不同安装状态。
 - 现有通用 initrd 使用 U-Boot legacy 格式，默认保持原有可选策略。U-Boot 会检查环境、rootfs 分区、内核和 DTB 是否能加载。要将通用镜像设为必需项，请先完成对应板型的真实启动验证。
 
+## 内核与 rootfs 配套打包
+
+在 Debian 12 和 Ubuntu 22.04 的标准 extboot 构建中，`all`、`firmware` 和 `updateimg` 共用打包检查。内核包的 SHA-256、版本、架构和 dpkg 安装状态匹配时直接复用 rootfs。只改设备树也可能改变内核包的摘要。
+
+需要同步时，SDK 从本次 `boot.img` 的 `/kerneldeb` 提取 image 和 headers，在 rootfs 副本中离线安装并校验。此步骤需要主机的 sudo、私有挂载和网络命名空间、loop 设备及原有的目标架构 chroot 环境。请预留一份 rootfs 副本的磁盘空间。成功后 `output/firmware/rootfs.img` 指向 `output/<debian 或 ubuntu>/images/rootfs-kernel.ext4`，发行版目录里的基础缓存保持不变。若同步失败，打包停止。修复原因后可重新打包。若内核包名随 ABI 改变并发生文件冲突，先备份并移走相应的基础缓存，再按原流程完整构建。
+
 ## 首次启动与按需重启
 
 标准 Debian 12、Ubuntu 22.04 镜像保留首次自动初始化。请按原有方式完整构建一次，同时更新 boot 与 rootfs。若只替换单个分区或只安装内核包，旧固件中的启动脚本不会自动更新。

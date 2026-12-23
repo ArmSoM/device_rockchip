@@ -1,0 +1,118 @@
+#!/bin/bash
+# Sourced by armsom-artifacts only after checking all three input manifests.
+# Keep the distribution cache independent of kernel-only rebuilds.
+
+# mk-kernel has already checked the target and recorded the whole boot image.
+# Read its two-line sha256sum manifest before extracting any payload.
+read_boot_manifest() {
+	local boot=$1 dest=$2
+	local -a lines
+	debugfs -R 'cat /kerneldeb/armsom.sha256' "$boot" > "$dest/armsom.sha256" 2>"$dest/debugfs.log" || return 1
+	mapfile -t lines < "$dest/armsom.sha256"
+	[[ ${#lines[@]} == 2 && ${lines[0]} =~ ^[0-9a-f]{64}'  'linux-image-([a-z0-9.+~-]+)_([A-Za-z0-9.+~-]+)_([a-z0-9]+)\.deb$ ]] || return 1
+	release=${BASH_REMATCH[1]}
+	version=${BASH_REMATCH[2]}
+	[[ ${BASH_REMATCH[3]} == "$arch" && ${lines[1]} =~ ^[0-9a-f]{64}'  ' &&
+	   ${lines[1]:66} == "linux-headers-${release}_${version}_$arch.deb" ]]
+}
+
+extract_boot_pair() {
+	local boot=$1 dest=$2 name file metadata
+	for name in linux-image linux-headers; do
+		file=$name-${release}_${version}_$arch.deb
+		debugfs -R "cat /kerneldeb/$file" "$boot" > "$dest/$file" 2>>"$dest/debugfs.log" || return 1
+		# dpkg-deb expands the field names in this literal format.
+		# shellcheck disable=SC2016
+		metadata=$(dpkg-deb --show --showformat='${Package}_${Version}_${Architecture}.deb' "$dest/$file") || return 1
+		[[ $metadata == "$file" ]] || return 1
+	done
+	first_boot_pair_digest "$dest" | cmp -s - "$dest/armsom.sha256"
+}
+
+rootfs_has_pair() {
+	local rootfs=$1 pair=$2 name status
+	debugfs -R 'cat /usr/share/armsom/kernel-pair.sha256' "$rootfs" 2>>"$pair/debugfs.log" |
+		cmp -s - "$pair/armsom.sha256" || return 1
+	debugfs -R 'cat /var/lib/dpkg/status' "$rootfs" > "$pair/status" 2>>"$pair/debugfs.log" || return 1
+	for name in "linux-image-$release" "linux-headers-$release"; do
+		status=$(dpkg-query --admindir="$pair" -W -f='${Status} ${Version} ${Architecture}' "$name") || return 1
+		[[ $status == "install ok installed $version $arch" || $status == "hold ok installed $version $arch" ]] || return 1
+	done
+}
+
+# Keep the previous image (or the link to the base cache) until the stamp
+# has been replaced. Every rename stays on the output filesystem.
+publish_rootfs() (
+	local fw=$1 stage=$2 synced=$3 current next
+	dir=$stage describe rootfs > "$stage/manifest"
+	if [[ $fw/rootfs.img -ef $synced ]]; then
+		current=$synced
+		next=$stage/rootfs.img
+	else
+		mv -fT -- "$stage/rootfs.img" "$synced"
+		current=$fw/rootfs.img
+		next=$stage/link
+		ln -s "../$RK_ROOTFS_SYSTEM/images/rootfs-kernel.ext4" "$next"
+	fi
+	ln -P -- "$current" "$stage/previous"
+	mv -fT -- "$next" "$current"
+	if ! mv -fT -- "$stage/manifest" "$fw/.armsom/rootfs"; then
+		mv -fT -- "$stage/previous" "$current"
+		fail 'failed to publish rootfs manifest'
+	fi
+)
+
+prepare_kernel_pair() (
+	local script_dir=$1 fw=$2
+	local sdk prefix distro arch expected images source synced work release version
+	local init=$script_dir/../data/armsom-init
+	sdk=$(realpath -e "$script_dir/../../../..")
+	case "$RK_ROOTFS_SYSTEM" in
+		debian) prefix=linaro; distro=debian12; arch=${RK_DEBIAN_ARCH:-armhf} ;;
+		ubuntu) prefix=ubuntu; distro=ubuntu22.04; arch=${RK_UBUNTU_ARCH:-armhf} ;;
+		*) return 0 ;;
+	esac
+	expected=$prefix-$RK_CHIP_FAMILY-$RK_ROOTFS_TARGET-rootfs.img
+	# As in mk-rootfs, custom images are owned by the caller. Never chroot into one.
+	if [[ ${RK_ROOTFS_IMAGE/-rk3588s-/-rk3588-} != "$expected" ]]; then
+		echo 'ArmSoM: explicit rootfs, keeping the supplied image'
+		return 0
+	fi
+	images=$sdk/output/$RK_ROOTFS_SYSTEM/images
+	synced=$images/rootfs-kernel.ext4
+	[[ $fw == "$sdk/output/firmware" && $(realpath -e "$fw") == "$fw" &&
+	   $(realpath -e "$images") == "$images" && -L $fw/rootfs.img &&
+	   $(stat -c %d "$images") == "$(stat -c %d "$fw")" &&
+	   ! -L $synced && $RK_ROOTFS_TARGET =~ ^[a-z0-9-]+$ ]] || fail 'unsafe rootfs staging path'
+	source=$(realpath -e "$fw/rootfs.img")
+	[[ $source == "$sdk/$distro/$expected" || $source == "$synced" ||
+	   $source == "$sdk/$distro/$prefix-$RK_ROOTFS_TARGET-rootfs.img" ]] ||
+		fail 'unexpected rootfs source, rerun ./build.sh rootfs'
+	work=$(mktemp -d "$images/.kernel-sync.XXXXXXXX")
+	trap 'rm -rf -- "$work"' EXIT
+	read_boot_manifest "$fw/boot.img" "$work" || {
+		cat "$work/debugfs.log" >&2
+		fail 'invalid boot kernel manifest or architecture, rebuild kernel'
+	}
+	if rootfs_has_pair "$source" "$work"; then
+		echo "ArmSoM: verified preinstalled kernel pair $version, reusing rootfs"
+		return 0
+	fi
+
+	echo "ArmSoM: syncing kernel pair $version into a private rootfs copy"
+	bash "$init/boards.sh" check "$RK_KERNEL_DTS_NAME"
+	# shellcheck source=../data/armsom-init/first-boot-match.sh
+	source "$init/first-boot-match.sh"
+	extract_boot_pair "$fw/boot.img" "$work" || fail 'invalid boot kernel packages, rebuild kernel'
+	debugfs -R 'cat /usr/lib/armsom/first-boot-match.sh' "$source" 2>>"$work/debugfs.log" |
+		cmp -s - "$init/first-boot-match.sh" || fail 'outdated SDK rootfs, rerun ./build.sh rootfs'
+	cp --reflink=auto --sparse=always -- "$source" "$work/rootfs.img" || fail 'cannot stage rootfs copy'
+	sudo unshare --mount --net --propagation private -- bash "$script_dir/armsom-sync-rootfs" \
+		"$work" "$RK_KERNEL_DTS_NAME.dtb" "$release" "$version" "$arch" ||
+		fail 'offline kernel installation failed, base image unchanged'
+	# Check the candidate and prepare its new manifest before changing any live link.
+	rootfs_has_pair "$work/rootfs.img" "$work" || fail 'cannot verify synchronized rootfs'
+	[[ $(stat -c %s "$work/rootfs.img") == "$(stat -c %s "$source")" ]] || fail 'rootfs size changed'
+	publish_rootfs "$fw" "$work" "$synced"
+	echo "ArmSoM: verified kernel pair $version in $synced"
+)

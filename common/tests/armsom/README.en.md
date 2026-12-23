@@ -56,6 +56,12 @@ Update the platform and distribution repositories together. Run one full build u
 - **Rootfs cache.** The cache key covers the distribution, architecture, platform, desktop, debug setting, scripts, packages, overlays, and base archive. The first update invalidates older standard caches. This policy excludes explicitly supplied third-party images.
 - **Packaging an existing build.** The SDK checks each stage's target and content digests in `output/firmware/.armsom`. If a check fails, rebuild the indicated stage. Do not edit the digests manually.
 
+## Matching the kernel and rootfs at packaging time
+
+Standard Debian 12 and Ubuntu 22.04 extboot builds share the same check in `all`, `firmware`, and `updateimg`. Packaging reuses the rootfs when the kernel package SHA-256 digests, versions, architectures, and dpkg installation states match. Even a device tree change can affect a package digest.
+
+When the packages differ, the SDK extracts the image and headers from `/kerneldeb` in the selected `boot.img`. It installs and verifies them offline in a rootfs copy. This step requires sudo, private mount and network namespaces, a loop device, and the existing target chroot environment. Allow disk space for one additional rootfs. On success, `output/firmware/rootfs.img` points to `output/<debian or ubuntu>/images/rootfs-kernel.ext4`. The original distribution cache stays intact. If synchronization fails, packaging stops. Correct the error and retry. If an ABI change introduces conflicting package names, back up and move the affected base image aside before a full build.
+
 ## Boot partition and kernel upgrades
 
 The 128 MiB extboot filesystem reserves 1% of its blocks. New kernel packages with ArmSoM boot menus store the symbol table in `/usr/lib/linux-image-<release>/System.map` and link to it from the original path.

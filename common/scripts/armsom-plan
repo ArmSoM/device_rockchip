@@ -26,7 +26,8 @@ case "$target" in
 	extboot) echo 'Verify boot inputs -> stage files -> check space -> publish extboot.img' ;;
 	loader|uboot|u-boot) printf 'U-Boot %s -> validate loader -> publish bootloader\n' "$(read_setting RK_UBOOT_CFG)" ;;
 	kernel-modules|modules) echo 'Configure kernel -> modules -> modules_install' ;;
-	all) echo 'Validate board -> loader -> kernel -> rootfs -> verify firmware -> update image' ;;
-	rootfs|debian|ubuntu|firmware|updateimg|recovery-kernel) echo "Planned stage: $target" ;;
+	all) echo 'Validate board -> loader -> kernel -> rootfs -> verify firmware -> sync SDK kernel packages if needed -> update image' ;;
+	firmware|updateimg) echo "Planned stage: $target (verify inputs and sync SDK kernel packages if needed)" ;;
+	rootfs|debian|ubuntu|recovery-kernel) echo "Planned stage: $target" ;;
 	*) echo "Unknown preview target: $target" >&2; exit 2 ;;
 esac

@@ -1,0 +1,65 @@
+#!/bin/bash
+# Run only in a private mount/network namespace. No host /boot, /run, /sys
+# or device tree is exposed to the package scripts.
+set -euo pipefail
+export LC_ALL=C
+sdk=$(realpath -e "$(dirname "$0")/../../../..")
+work=$(realpath -e "${1:?missing staging directory}")
+root=$work/mnt
+image=$work/rootfs.img
+[[ $EUID == 0 && $# == 5 && $work == "$1" &&
+   ( ${work%/*} == "$sdk/output/debian/images" || ${work%/*} == "$sdk/output/ubuntu/images" ) &&
+   ${work##*/} =~ ^\.kernel-sync\.[a-zA-Z0-9]{8}$ && -f $image && ! -L $image &&
+   $(stat -c %h "$image") == 1 && ! /proc/self/ns/mnt -ef /proc/1/ns/mnt ]] || exit 1
+
+mkdir -- "$root"
+mount -t ext4 -o loop,rw,nosuid,nodev "$image" "$root"
+# Namespace teardown also releases the mounts and loop device on error.
+mountpoint -q "$root"
+for path in dev run boot; do
+	[[ -d $root/$path && ! -L $root/$path ]] || exit 1
+done
+mount -t tmpfs -o nosuid,mode=0755 tmpfs "$root/dev"
+mknod -m 666 "$root/dev/null" c 1 3
+mknod -m 666 "$root/dev/zero" c 1 5
+mknod -m 666 "$root/dev/urandom" c 1 9
+mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs "$root/run"
+printf '%s\n' chroot > "$root/run/armsom-image-build"
+install -m 0644 -- "$work"/*.deb "$work/armsom.sha256" "$root/run/"
+
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+	SYSTEMD_OFFLINE=1 chroot "$root" /bin/bash -seu -o pipefail -- "${@:2}" <<'CHROOT'
+export BOARD_DTB=$1
+release=$2
+version=$3
+cache=/var/lib/armsom/kernel-packages
+proof=/usr/share/armsom/kernel-pair.sha256
+[[ $(dpkg --print-architecture) == "$4" && -d /boot && ! -L /boot &&
+   -d /usr/share/armsom && -s /usr/share/armsom/rootfs.sha256 &&
+   ! -e /var/lib/armsom/kernel-install-backup && ! -L $cache && ! -L $proof ]] || exit 1
+[[ -z $(ls -A /boot) ]] || { echo 'Expected an empty SDK rootfs /boot' >&2; exit 1; }
+# shellcheck source=../data/armsom-init/first-boot-common.sh
+source /usr/lib/armsom/first-boot-common.sh
+# shellcheck source=../data/armsom-init/first-boot-match.sh
+source /usr/lib/armsom/first-boot-match.sh
+cd /run || exit 1
+touch /boot/build-host
+# finish_rootfs removed the menu conffiles. Restore them even for a rebuild
+# with the same Debian version, without using the network or the APT cache.
+dpkg --force-confmiss --force-confnew --install ./linux-image-*.deb ./linux-headers-*.deb </dev/null
+first_boot_package_matches "linux-image-$release" "$version"
+first_boot_package_matches "linux-headers-$release" "$version"
+depmod -a "$release"
+first_boot_payload_matches "$release"
+mkdir -p "$cache"
+rm -f -- "$cache"/linux-{image,headers}-*.deb
+install -m 0644 -- ./*.deb "$cache/"
+first_boot_pair_digest "$cache" > "$proof"
+cmp "$proof" armsom.sha256
+find /boot -xdev -mindepth 1 -delete
+CHROOT
+
+umount "$root/run" "$root/dev"
+sync -f "$root"
+umount "$root"
+rmdir "$root"
