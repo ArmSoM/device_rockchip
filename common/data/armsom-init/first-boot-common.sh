@@ -184,11 +184,12 @@ first_boot_verify_kernel()
     first_boot_check_banner "/boot/Image-$release" "$release" "${running%% *}"
 }
 
-# Called only on confirmed later boot. Drop known files of committed
-# transactions for this partition, never a pending or foreign journal.
+# After in-place setup or a confirmed later boot, clean only committed
+# transactions for this partition. Keep any pending or foreign journal.
 first_boot_clean_committed()
 (
     local backup state
+    compgen -G '/var/lib/armsom/kernel-backup.*' >/dev/null || return 0
     exec 8>/run/lock/armsom-boot-init.lock || return 1
     flock -n 8 || return 1
     [ ! -e /var/lib/armsom/kernel-install-backup ] || return 1
@@ -336,7 +337,7 @@ first_boot_recover_kernel()
         fi
     fi
     # The transaction starts before boot_init exists. A partial commit must retry.
-    rm -f /boot/build-host /boot/boot_init || return 1
+    rm -f /boot/build-host /boot/boot_init /var/lib/armsom/first-boot-in-place || return 1
     for state in "${states[@]}"; do
         if [ -f "$backup/$state.absent" ]; then
             rm -f "/var/lib/armsom/$state" || return 1
@@ -425,10 +426,32 @@ first_boot_can_reuse()
     first_boot_payload_matches "$release"
 }
 
+# Only an initialized system with a verified new boot partition is eligible.
+# First installs, incomplete transactions and recovery keep the reboot path.
+first_boot_before_update()
+(
+    local release=$1 root=${2:-/} state=var/lib/armsom
+    cd -- "$root" || return 1
+    [[ -f usr/local/first_boot_flag && -s boot/kerneldeb/armsom.sha256 &&
+       ! -e $state/first-boot-needs-install && ! -e $state/first-boot-reboot &&
+       ! -e $state/first-boot-in-place && ! -e $state/kernel-install-backup ]] || return 1
+    first_boot_runtime_digest "$release" .
+)
+
+first_boot_can_continue()
+{
+    local release=$1 before=$2 root=${3:-/} after
+    [[ -n $before ]] || return 1
+    after=$(first_boot_runtime_digest "$release" "$root") || return 1
+    [[ $after == "$before" ]] || return 1
+    first_boot_active_matches "$release" || return 1
+    first_boot_payload_matches "$release" "$root"
+}
+
 first_boot_prepare_debs()
 {
     local package name version image='' release backup needed available state size sizes space i rc=0
-    local map arch native module_dir
+    local map arch native module_dir before
     local names=() versions=() images=() headers=()
     [ "$#" -eq 2 ] || { first_boot_error "Expected one image and one headers package"; return 1; }
     [ ! -e /var/lib/armsom/kernel-install-backup ] || {
@@ -492,13 +515,13 @@ first_boot_prepare_debs()
         apt-mark hold "${names[@]}" || return 1
         return 0
     fi
-    # Consumed by boot_init.sh only after both selectors are durable.
-    # shellcheck disable=SC2034
     reboot_reason='kernel package installation or recovery'
     echo "[first-boot] Preinstalled pair not confirmed; using the checked installation path"
     # Check dependencies without network access or changing the package database.
     dpkg --no-act --install "$@" || return 1
     first_boot_check_space "$image" || return 1
+    # Missing evidence must never suppress the installation or the reboot.
+    before=$(first_boot_before_update "$release") || before=''
     map=$(first_boot_map_path "$release") || return 1
     # Save the directory that the incoming package will modify. A standalone
     # rootfs may not have that release at all. There is then no old module
@@ -569,6 +592,14 @@ first_boot_prepare_debs()
     fi
     first_boot_record_kernel "$release" "${versions[0]}" || return 1
     apt-mark hold "${names[@]}" || return 1
+    # Decide before boot_init.sh repairs the selectors. Keep the journal
+    # until both selectors and the boot marker have been committed.
+    if first_boot_can_continue "$release" "$before"; then
+        echo "[first-boot] Boot files and kernel modules unchanged by package installation"
+        # Consumed by boot_init.sh.
+        # shellcheck disable=SC2034
+        reboot_reason=''
+    fi
     # boot_init.sh commits after links, reboot request and boot marker are durable.
     sync -f /var/lib/armsom || return 1
 }

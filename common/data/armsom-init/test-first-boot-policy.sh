@@ -73,15 +73,63 @@ reject()
     first_boot_payload_matches "$release" .
     cmdline='root=/dev/mmcblk0p3 boot_part=2 console=tty1'
     first_boot_selectors_match "$release" "$cmdline" .
+    (
+        # Simulate a boot-only flash. The new DTB and menu are already on
+        # boot, while dpkg still describes the previous build in rootfs.
+        first_boot_active_matches() {
+            first_boot_running_matches "$1" "$uts" "boot/Image-$1" &&
+                first_boot_selectors_match "$1" "$cmdline" .
+        }
+        mkdir -p usr/local var/lib/armsom boot/kerneldeb
+        reject first_boot_before_update "$release" .
+        touch usr/local/first_boot_flag
+        reject first_boot_before_update "$release" .
+        cp before boot/kerneldeb/armsom.sha256
+        for marker in first-boot-needs-install first-boot-reboot first-boot-in-place kernel-install-backup; do
+            touch "var/lib/armsom/$marker"
+            reject first_boot_before_update "$release" .
+            rm "var/lib/armsom/$marker"
+        done
+        sums=$info/linux-image-$release.md5sums
+        cp "$sums" new-sums
+        old=$(printf 'previous DTB\n' | md5sum)
+        sed -i "\| boot/dtb/|s/^[a-f0-9]*/${old%% *}/" "$sums"
+        reject first_boot_payload_matches "$release" .
+        digest=$(first_boot_before_update "$release" .)
+        reject first_boot_can_continue "$release" "$digest" .
+        mv new-sums "$sums"
+        first_boot_can_continue "$release" "$digest" .
+        reject first_boot_can_continue "$release" '' .
+        uts='#332 SMP old' reject first_boot_can_continue "$release" "$digest" .
+        echo other > "$modules/added.ko"
+        reject first_boot_can_continue "$release" "$digest" .
+        rm "$modules/added.ko"
+        # Even correctly installed new drivers must not mask a runtime change.
+        for file in "$modules/driver.ko" "$modules/modules.dep" "boot/Image-$release" boot/boot.scr "boot/dtb/$BOARD_DTB" "$menu"; do
+            cp "$file" saved
+            echo changed >> "$file"
+            if [[ $file == "boot/dtb/$BOARD_DTB" ]]; then cp "$file" boot/rk-kernel.dtb; fi
+            [[ $(first_boot_runtime_digest "$release" .) != "$digest" ]]
+            reject first_boot_can_continue "$release" "$digest" .
+            mv saved "$file"
+            cp "boot/dtb/$BOARD_DTB" boot/rk-kernel.dtb
+        done
+        echo 'dtoverlay=/custom.dtbo' >> "$menu"
+        reject first_boot_before_update "$release" .
+        sed -i '$d' "$menu"
+        first_boot_can_continue "$release" "$digest" .
+    )
     reject first_boot_selectors_match "$release" 'console=tty1' .
     echo wrong > boot/rk-kernel.dtb
     reject first_boot_selectors_match "$release" "$cmdline" .
     ln -sf "dtb/$BOARD_DTB" boot/rk-kernel.dtb
     first_boot_selectors_match "$release" "$cmdline" .
     touch boot/Image
+    reject first_boot_before_update "$release" .
     reject first_boot_selectors_match "$release" "$cmdline" .
     rm boot/Image
     echo 'dtoverlay=/custom.dtbo' >> "$menu"
+    reject first_boot_before_update "$release" .
     first_boot_payload_matches "$release" .
     reject first_boot_selectors_match "$release" "$cmdline" .
     md5sum "$menu" > "$info/linux-image-$release.md5sums.test"

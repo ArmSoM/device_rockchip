@@ -73,14 +73,11 @@ first_boot_running_matches()
     return 1
 }
 
-first_boot_selectors_match()
+# Check the boot files before dpkg can replace them. The old rootfs may
+# still have the previous package's menu checksum at this point.
+first_boot_boot_paths_match()
 (
-    local release=$1 cmdline=$2 root=${3:-/} menu alt
-    set -o pipefail
-    cd -- "$root" || return 1
-    # boot_part is added by boot.cmd, not the extlinux fallback. Mount and
-    # board identity have already been validated by boot_init.sh.
-    [[ " $cmdline " =~ [[:space:]]boot_part=[1-9][0-9]{0,2}[[:space:]] ]] || return 1
+    local release=$1 menu alt
     for alt in boot/Image boot/initrd "boot/initrd-$release"; do
         [[ ! -e $alt && ! -L $alt ]] || return 1
     done
@@ -91,12 +88,41 @@ first_boot_selectors_match()
     # A regular copy and a link to the same DTB have identical boot effects.
     cmp -s -- boot/rk-kernel.dtb "boot/dtb/$BOARD_DTB" || return 1
     grep -Fxq "uname_r=$release" "$menu" || return 1
-    awk -v menu="$menu" '$2 == menu {print; n++} END {if (n != 1) exit 1}' \
-        "var/lib/dpkg/info/linux-image-$release.md5sums" |
-        md5sum --strict --quiet -c - || return 1
     # The current dtfile command does not report individual overlay failures.
     # Preserve the conservative path for custom or active overlay selections.
     awk '/^[[:space:]]*(dtoverlay|dtparam|initrd_file|initrd_required)[^=]*=/ {exit 1}' "$menu"
+)
+
+first_boot_selectors_match()
+(
+    local release=$1 cmdline=$2 root=${3:-/} menu=boot/uEnv/$BOARD_UENV
+    set -o pipefail
+    cd -- "$root" || return 1
+    # boot_part is added by boot.cmd, not the extlinux fallback. Mount and
+    # board identity have already been validated by boot_init.sh.
+    [[ " $cmdline " =~ [[:space:]]boot_part=[1-9][0-9]{0,2}[[:space:]] ]] || return 1
+    first_boot_boot_paths_match "$release" || return 1
+    awk -v menu="$menu" '$2 == menu {print; n++} END {if (n != 1) exit 1}' \
+        "var/lib/dpkg/info/linux-image-$release.md5sums" |
+        md5sum --strict --quiet -c -
+)
+
+# A boot-only flash can start the new kernel with the previous rootfs's
+# modules. Compare actual files across installation, including additions
+# and removals. Ignore headers, build links and package revision numbers.
+first_boot_runtime_digest()
+(
+    local release=$1 root=${2:-/} modules=lib/modules/$1
+    set -o pipefail
+    cd -- "$root" || return 1
+    first_boot_boot_paths_match "$release" || return 1
+    [[ -d $modules && ! -L $modules && -s $modules/modules.dep ]] || return 1
+    {
+        sha256sum -- "boot/Image-$release" boot/boot.scr boot/rk-kernel.dtb \
+            "boot/uEnv/$BOARD_UENV" || exit 1
+        find "$modules" -type f -print0 |
+            LC_ALL=C sort -z | xargs -0 -r sha256sum --
+    } | sha256sum
 )
 
 first_boot_active_matches()

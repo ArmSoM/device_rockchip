@@ -181,8 +181,9 @@ case "$action" in
                 first_boot_error "Expected initialized kernel is not running; keeping recovery files"
                 exit 1
             }
-            first_boot_clean_committed || first_boot_error "Could not clean committed backups"
         fi
+        # A boot-only update can commit a backup without scheduling a reboot.
+        first_boot_clean_committed || first_boot_error "Could not clean committed backups"
         cache=/var/lib/armsom/kernel-packages
         [[ ! -L $cache && ! -e /var/lib/armsom/kernel-install-backup ]] || exit 1
         shopt -s nullglob
