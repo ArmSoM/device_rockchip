@@ -41,16 +41,19 @@ do_make_kernel_config()
 	run_command $KMAKE $KERNEL_CFG $BASIC_CFG_FRAGMENTS $KERNEL_CFG_FRAGMENTS
 }
 
-# Only the two maintained server images opt into a local display console.
-# Keep desktop and recovery kernel configurations on their existing paths.
-server_console_required()
+# The two maintained distros share the same desktop and server defaults.
+sdk_console_supported()
 {
-	[ "${RK_ROOTFS_TARGET:-}" = server ] || return 1
 	case "${RK_ROOTFS_SYSTEM:-}" in
 		debian) [ "${RK_DEBIAN_NUMBER:-}" = debian12 ] ;;
 		ubuntu) [ "${RK_UBUNTU_NUMBER:-}" = ubuntu22.04 ] ;;
 		*) return 1 ;;
 	esac
+}
+
+server_console_required()
+{
+	[[ ${RK_ROOTFS_TARGET:-} == server ]] && sdk_console_supported
 }
 
 check_server_console_config()
@@ -90,9 +93,11 @@ do_build_kerneldeb()
 {
 	[[ -n $RK_SDK_DIR && $PWD == "$RK_SDK_DIR" ]] || return 1
 	[[ -z $DRY_RUN ]] || { notice "Would generate kernel packages"; return 0; }
-	rm -f -- linux-*.buildinfo linux-*.changes
-	rm -f -- linux-headers-*.deb linux-image-*.deb linux-libc-dev*.deb
-	run_command $KMAKE bindeb-pkg
+	local -a kmake
+	read -r -a kmake <<< "${KMAKE:?}" || return 1
+	rm -f -- linux-*.buildinfo linux-*.changes || return 1
+	rm -f -- linux-headers-*.deb linux-image-*.deb linux-libc-dev*.deb || return 1
+	run_command "${kmake[@]}" "ARMSOM_LOG_ARGS=$1" bindeb-pkg
 }
 
 # Only SDK rootfs images with the matching boot_init.sh support shared logos.
@@ -172,6 +177,10 @@ check_kernel_debs()
 do_build_extboot()
 {
 	local packaged_kernel="" headers layout rootdev=/dev/mmcblk0p3 initrd_policy=optional
+	local log_args=$1 menu console_args='earlyprintk console=ttyFIQ0 console=tty1 consoleblank=0 loglevel=7'
+	if [[ -n $log_args ]]; then
+		console_args="console=ttyFIQ0 console=tty1 consoleblank=0 $log_args"
+	fi
 	[[ -z $DRY_RUN ]] || { notice "Would stage and check extboot.img"; return 0; }
 	if [[ $RK_KERNEL_DTS_NAME == rk*-armsom-* ]]; then
 		layout=$(bash "$RK_DATA_DIR/armsom-init/boards.sh" layout "$RK_KERNEL_DTS_NAME") || return 1
@@ -226,7 +235,7 @@ do_build_extboot()
 	echo -e "label kernel-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tkernel /Image-$KERNEL_VER" >> $EXTBOOT_DIR/extlinux/extlinux.conf
 	echo -e "\tdevicetreedir /" >> $EXTBOOT_DIR/extlinux/extlinux.conf
-	echo -e "\tappend  root=$rootdev earlyprintk console=ttyFIQ0 console=tty1 consoleblank=0 loglevel=7 rootwait rw rootfstype=ext4 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 switolb=1 coherent_pool=1m" >> $EXTBOOT_DIR/extlinux/extlinux.conf
+	echo -e "\tappend  root=$rootdev $console_args rootwait rw rootfstype=ext4 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 switolb=1 coherent_pool=1m" >> "$EXTBOOT_DIR/extlinux/extlinux.conf"
 
 	if [ -n "$packaged_kernel" ]; then
 		# Use the package as the sole source of its kernel, DTBs and menus.
@@ -235,6 +244,20 @@ do_build_extboot()
 			fatal "Cannot extract boot files from $packaged_kernel"
 			return 1
 		}
+		# A cached DEB must match. Editing extracted menus breaks first-boot checksums.
+		if [[ -n $log_args ]]; then
+			for menu in "$EXTBOOT_DIR"/uEnv/uEnv*.txt; do
+				awk -F '[ "]+' -v want="$log_args" '
+					/^cmdline=/ {
+						n++
+						for (i = 2; i <= NF; i++)
+							if ($i ~ /^(earlyprintk|quiet|debug|ignore_loglevel|loglevel)(=|$)/)
+								args = args " " $i
+					}
+					END { exit !(n == 1 && args == " " want) }
+				' "$menu" || { fatal "Expected $log_args in $menu, rebuild the kernel DEB"; return 1; }
+			done
+		fi
 		if [[ ! -s $EXTBOOT_DIR/Image-$KERNEL_VER ]]; then
 			fatal "Kernel DEB has no expected boot image"
 			return 1
@@ -350,6 +373,16 @@ do_build()
 		message "=========================================="
 	fi
 
+	local log_args=""
+	if [[ $RK_KERNEL_EXTBOOT == y && $RK_KERNEL_DTS_NAME == rk*-armsom-* &&
+		$RK_KERNEL_VERSION == 6.1 ]] && sdk_console_supported; then
+		case "$RK_ROOTFS_TARGET" in
+			gnome | xfce) log_args='quiet loglevel=4' ;;
+			server) log_args='loglevel=5' ;;
+			*) fatal "Unknown rootfs target: $RK_ROOTFS_TARGET"; return 1 ;;
+		esac
+	fi
+
 	make_kernel_config
 
 	if [ -z "$DRY_RUN" ]; then
@@ -372,18 +405,18 @@ do_build()
 			run_command find "$MOD_DIR/lib/modules/" -type l -delete
 			;;
 		kerneldeb)
-			do_build_kerneldeb
+			do_build_kerneldeb "$log_args"
 			;;
 		extboot)
-			do_build_extboot
+			do_build_extboot "$log_args"
 			;;
 		kernel*)
 			if [ "$RK_KERNEL_EXTBOOT" = "y" ]; then
 				notice "build kerneldeb and extboot"
 				if [ "${RK_ROOTFS_SYSTEM:-}" = "ubuntu" ] || [ "${RK_ROOTFS_SYSTEM:-}" = "debian" ]; then
-					[ "${KERNELDEB_NO_BUILD:-}" = "y" ] || do_build_kerneldeb
+					[ "${KERNELDEB_NO_BUILD:-}" = "y" ] || do_build_kerneldeb "$log_args" || return 1
 				fi
-				do_build_extboot
+				do_build_extboot "$log_args"
 			else
 				run_command $KMAKE "$RK_KERNEL_DTS_NAME.img"
 

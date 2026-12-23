@@ -34,6 +34,13 @@ describe() {
 		*) fail "unknown stage $1" ;;
 	esac
 	identity
+	if [[ $1 == kernel ]]; then
+		(cd "$(dirname "$0")" && sha256sum -- mk-kernel.sh) || fail "missing kernel build script"
+	elif [[ $1 == rootfs && $RK_ROOTFS_SYSTEM == ubuntu ]]; then
+		# An older Jammy rootfs overrides the console level during startup.
+		(cd "$(dirname "$0")/../../../.." && sha256sum -- ubuntu22.04/rootfs-chroot.sh) ||
+			fail "missing Ubuntu rootfs script"
+	fi
 	for file in "${images[@]}"; do
 		[[ -s $dir/$file && -f $dir/$file ]] || fail "missing $file"
 		(cd "$dir" && sha256sum -- "$file")
