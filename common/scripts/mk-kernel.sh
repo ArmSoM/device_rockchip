@@ -185,6 +185,10 @@ do_build_extboot()
 	if [[ $RK_KERNEL_DTS_NAME == rk*-armsom-* ]]; then
 		layout=$(bash "$RK_DATA_DIR/armsom-init/boards.sh" layout "$RK_KERNEL_DTS_NAME") || return 1
 		read -r rootdev initrd_policy <<< "$layout"
+		# Follow the boot device only where MMC aliases match U-Boot.
+		if [[ $RK_CHIP_FAMILY == rk3576 || $RK_CHIP_FAMILY == rk3588 ]]; then
+			rootdev="/dev/mmcblk\${devnum}p${rootdev##*p}"
+		fi
 	fi
 	if [ "$RK_ROOTFS_SYSTEM" = ubuntu ] || [ "$RK_ROOTFS_SYSTEM" = debian ]; then
 		local release

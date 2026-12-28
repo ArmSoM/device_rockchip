@@ -8,6 +8,11 @@ if RK_LOADER
 
 config RK_UBOOT_CFG
 	string "defconfig"
+	default "rk3576-armsom-aim5-io" if RK_KERNEL_DTS_NAME = "rk3576-armsom-aim5-io"
+	default "rk3576-armsom" if RK_KERNEL_DTS_NAME = "rk3576-armsom-sige5" || \
+		RK_KERNEL_DTS_NAME = "rk3576-armsom-cm5-io" || \
+		RK_KERNEL_DTS_NAME = "rk3576-armsom-cm5-cm4-nano-b-io" || \
+		RK_KERNEL_DTS_NAME = "rk3576-armsom-cm5-custom-io"
 	default "rk1808" if RK_CHIP_FAMILY = "rk1806"
 	default "evb-px3se" if RK_CHIP_FAMILY = "px3se"
 	default "rk3126" if RK_CHIP = "rk3126c"
